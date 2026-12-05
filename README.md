@@ -116,6 +116,13 @@ Add the prompt to `AGENTS.md` in your project directory or any parent directory.
 
 </details>
 
+<details>
+<summary>Antigravity</summary>
+
+Add the prompt to `~/.gemini/AGENTS.md` or `~/.gemini/GEMINI.md` to apply it across projects. Antigravity also reads modular rules in `~/.gemini/config/rules/*.md` (and `~/.gemini/config/AGENTS.md` or `~/.gemini/config/GEMINI.md` in the App and CLI). See [Antigravity's rules documentation](https://antigravity.google/docs/rules#global-rules).
+
+</details>
+
 ### 3. Disable your harness's default memory system
 
 You should also disable your harness's built-in memory system, so there's no competing system that fills up your context. _(This is optional, but recommended)_
@@ -165,6 +172,15 @@ If you set `CODEX_HOME`, use that directory instead of `~/.codex`. See [Codex's 
 <summary>Cursor</summary>
 
 Cursor CLI has no built-in cross-session memory system to disable. No additional setup is needed. See [Cursor CLI's configuration reference](https://cursor.com/docs/cli/reference/configuration).
+
+</details>
+
+<details>
+<summary>Antigravity</summary>
+
+Antigravity has no built-in automatic cross-session memory system to disable; persistence across conversations is opt-in via rules, skills, or `/learn`. No additional setup is needed. See [Antigravity's settings documentation](https://antigravity.google/docs/settings) and [`/learn` documentation](https://antigravity.google/docs/commands/learn).
+
+If you previously used Antigravity IDE 1.x with Knowledge enabled, turn off Knowledge in Antigravity Settings, back up anything you want to keep, and remove any remaining knowledge items from `~/.gemini/antigravity/knowledge/`.
 
 </details>
 
