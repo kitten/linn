@@ -1039,8 +1039,17 @@ failure; never convert the loss into offline partial success.
 Overlap independent startup work. Start passive endpoint readiness and bounded
 fresh transport-only dials to the first eight non-revoked remote members in the
 stored verified membership's endpoint order while signed coordinator
-membership refresh runs. Reserve speculative contact permits before spawning
-their tasks; verified contacts must never hold those permits while awaiting
+membership refresh runs. For a manual job with remote contacts, queue one
+best-effort relay health ping or retry wake without requesting interface
+enumeration or awaiting a reply. Do not replace an outstanding Ping or
+extend its deadline. Browse mDNS when an initial contact lacks hints and
+revalidate cached SRV/address records for initial contacts at most once per
+ten seconds, skipping hints resolved within the same interval.
+Keep old hints until DNS-SD updates or expires them. Neither refresh gates
+dialing or changes the existing passive readiness and contact deadlines.
+Discovery continues processing late responses normally. Reserve speculative
+contact permits before spawning their tasks; verified contacts must never
+hold those permits while awaiting
 unpolled speculative tasks queued for the same budget. Charge speculative dials
 to the same connection/contact limits and deduplicate them when the verified job
 adopts a connection. No mesh

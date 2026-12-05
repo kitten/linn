@@ -1296,6 +1296,10 @@ impl EndpointInner {
             .ok();
     }
 
+    pub(crate) fn check_relay(&self) {
+        let _ = self.actor_sender.try_send(ActorMessage::CheckRelay);
+    }
+
     #[cfg(all(test, with_crypto_provider))]
     async fn force_network_change(&self, is_major: bool) {
         self.actor_sender
@@ -1392,6 +1396,7 @@ impl EndpointInner {
 #[allow(clippy::enum_variant_names)]
 enum ActorMessage {
     NetworkChange,
+    CheckRelay,
     RelayMapChange,
     #[debug("ResolveRemote(..)")]
     ResolveRemote(
@@ -1806,6 +1811,9 @@ impl Actor {
             ActorMessage::NetworkChange => {
                 self.transports_network_change.check_relay_connection();
                 self.network_monitor.network_change().await.ok();
+            }
+            ActorMessage::CheckRelay => {
+                self.transports_network_change.ping_relay();
             }
             ActorMessage::RelayMapChange => {
                 self.handle_relay_map_change();

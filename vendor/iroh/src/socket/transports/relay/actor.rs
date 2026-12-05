@@ -177,7 +177,8 @@ enum ActiveRelayMessage {
     /// socket with an IP address in this list the relay server will be pinged.  If the
     /// connection uses a local socket with an IP address not in this list the server will
     /// always re-connect.
-    CheckConnection { local_ips: Vec<IpAddr> },
+    /// With no interface snapshot, only ping; do not force a reconnect.
+    CheckConnection { local_ips: Option<Vec<IpAddr>> },
     /// Sets this relay as the home relay, or not.
     SetHomeRelay(bool),
     #[cfg(test)]
@@ -703,16 +704,20 @@ impl ActiveRelayActor {
                             }
                         }
                         ActiveRelayMessage::CheckConnection { local_ips } => {
-                            match client_stream.local_addr() {
-                                Some(addr) if local_ips.contains(&addr.ip()) => {
-                                    let data = state.ping_tracker.new_ping();
-                                    let fut = client_sink.send(ClientToRelayMsg::Ping(data));
-                                    self.run_sending(fut, &mut state, &mut client_stream).await?;
-                                    ping_interval.reset();
+                            if let Some(local_ips) = local_ips {
+                                match client_stream.local_addr() {
+                                    Some(addr) if local_ips.contains(&addr.ip()) => {}
+                                    Some(_) => break Err(e!(RunError::LocalIpInvalid)),
+                                    None => break Err(e!(RunError::LocalAddrMissing)),
                                 }
-                                Some(_) => break Err(e!(RunError::LocalIpInvalid)),
-                                None => break Err(e!(RunError::LocalAddrMissing)),
+                            } else if state.ping_tracker.is_pending() {
+                                // Manual jobs must not slide an outstanding deadline.
+                                continue;
                             }
+                            let data = state.ping_tracker.new_ping();
+                            let fut = client_sink.send(ClientToRelayMsg::Ping(data));
+                            self.run_sending(fut, &mut state, &mut client_stream).await?;
+                            ping_interval.reset();
                         }
                         #[cfg(test)]
                         ActiveRelayMessage::GetLocalAddr(sender) => {
@@ -987,7 +992,9 @@ pub(super) enum RelayActorMessage {
     ///
     /// Sent after a major network change to detect broken connections faster
     /// using RTT-based timeouts instead of the default 5s ping timeout.
-    CheckConnectionAfterNetworkChange,
+    CheckConnection {
+        check_local_ip: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1276,8 +1283,8 @@ impl RelayActor {
             RelayActorMessage::MaybeCloseRelaysOnRebind => {
                 self.maybe_close_relays_on_rebind().await;
             }
-            RelayActorMessage::CheckConnectionAfterNetworkChange => {
-                self.check_connection_after_network_change().await;
+            RelayActorMessage::CheckConnection { check_local_ip } => {
+                self.send_check_connection(check_local_ip).await;
             }
         }
     }
@@ -1483,35 +1490,35 @@ impl RelayActor {
         handle
     }
 
-    /// Triggers an immediate health check on all relay connections after a network change.
-    async fn check_connection_after_network_change(&mut self) {
-        self.send_check_connection().await;
-    }
-
     /// Closes the relay connections not originating from a local IP address.
     ///
     /// Called in response to a rebind, any relay connection originating from an address
     /// that's not known to be currently a local IP address should be closed.  All the other
     /// relay connections are pinged.
     async fn maybe_close_relays_on_rebind(&mut self) {
-        self.send_check_connection().await;
+        self.send_check_connection(true).await;
         self.log_active_relay();
     }
 
-    /// Sends a [`ActiveRelayMessage::CheckConnection`] to all active relays with current
-    /// local IPs.
-    async fn send_check_connection(&self) {
+    /// Sends a check to all active relays, enumerating interfaces only on the
+    /// existing network-change and rebind paths.
+    async fn send_check_connection(&self, check_local_ip: bool) {
+        if !check_local_ip {
+            for handle in self.active_relays.values() {
+                let _ = handle
+                    .inbox_addr
+                    .try_send(ActiveRelayMessage::CheckConnection { local_ips: None });
+            }
+            return;
+        }
         #[cfg(not(wasm_browser))]
-        let ifs = interfaces::State::new().await;
-        #[cfg(not(wasm_browser))]
-        let local_ips: Vec<_> = ifs
+        let local_ips: Vec<_> = interfaces::State::new()
+            .await
             .interfaces
             .values()
             .flat_map(|netif| netif.addrs())
             .map(|ipnet| ipnet.addr())
             .collect();
-        // In browsers, we don't have this information. This will do the right thing
-        // in the ActiveRelayActor, though.
         #[cfg(wasm_browser)]
         let local_ips = Vec::new();
         let send_futs = self.active_relays.values().map(|handle| {
@@ -1519,7 +1526,9 @@ impl RelayActor {
             async move {
                 handle
                     .inbox_addr
-                    .send(ActiveRelayMessage::CheckConnection { local_ips })
+                    .send(ActiveRelayMessage::CheckConnection {
+                        local_ips: Some(local_ips),
+                    })
                     .await
                     .ok();
             }
@@ -1848,7 +1857,7 @@ mod tests {
         info!(?local_addr, "check connection with addr");
         inbox_tx
             .send(ActiveRelayMessage::CheckConnection {
-                local_ips: vec![local_addr.ip()],
+                local_ips: Some(vec![local_addr.ip()]),
             })
             .await
             .std_context("send check connection message")?;
@@ -1876,7 +1885,7 @@ mod tests {
         info!("check connection");
         inbox_tx
             .send(ActiveRelayMessage::CheckConnection {
-                local_ips: Vec::new(),
+                local_ips: Some(Vec::new()),
             })
             .await
             .std_context("send check connection msg")?;

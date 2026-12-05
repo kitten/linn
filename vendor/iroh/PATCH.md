@@ -28,6 +28,10 @@ stops the wait, and inactive non-home relays retire. A dropped established
 connection still gets an immediate first reconnect. Healthy connections stay open.
 `src/socket.rs` forwards explicit and detected network-change checks to the relay,
 including minor changes, so recovery can interrupt idle backoff.
+Manual sync calls `Endpoint::check_relay` for the same adaptive ping or
+retry wake without the interface refresh or address checks of an actual
+network change. The signal is best effort and nonblocking, and it cannot
+replace an outstanding Ping or extend its deadline.
 
 Linn configures `NetReportConfig::minimal()` and a single `RelayConfig` with
 `quic: None`: its Worker has no QUIC address-discovery listener. Direct peer IP

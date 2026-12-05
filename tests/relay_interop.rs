@@ -480,17 +480,25 @@ async fn relay_heartbeat_tolerance() -> TestResult {
         timeout(Duration::from_secs(10), endpoint.online()).await?;
         let start = std::time::Instant::now();
         let mut status = endpoint.home_relay_status();
-        timeout(Duration::from_secs(90), async {
+        let active = std::env::var("LINN_RELAY_TEST_HEARTBEATS").as_deref() == Ok("active");
+        timeout(Duration::from_secs(if active { 8 } else { 90 }), async {
+            let mut nudges = tokio::time::interval(Duration::from_millis(50));
             loop {
-                let statuses = status.updated().await.map_err(|_| "relay watcher closed")?;
-                if !statuses.iter().any(|s| s.is_connected()) {
-                    return Ok::<_, &str>(());
+                tokio::select! {
+                    biased;
+                    statuses = status.updated() => {
+                        let statuses = statuses.map_err(|_| "relay watcher closed")?;
+                        if !statuses.iter().any(|s| s.is_connected()) {
+                            return Ok::<_, &str>(());
+                        }
+                    },
+                    _ = nudges.tick(), if active => endpoint.check_relay(),
                 }
             }
         })
         .await??;
         assert!(
-            start.elapsed() >= Duration::from_secs(70),
+            active || start.elapsed() >= Duration::from_secs(70),
             "delayed periodic Pong must not disconnect the client"
         );
         timeout(Duration::from_secs(10), endpoint.online()).await?;

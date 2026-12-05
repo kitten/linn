@@ -46,6 +46,11 @@ impl PingTracker {
         self.max_timeout
     }
 
+    /// Returns whether a sent ping is still waiting for its matching Pong.
+    pub fn is_pending(&self) -> bool {
+        self.inner.is_some()
+    }
+
     /// Starts a new ping with an RTT-based timeout.
     pub fn new_ping(&mut self) -> [u8; 8] {
         let timeout = self.ping_timeout();

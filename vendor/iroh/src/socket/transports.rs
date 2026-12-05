@@ -525,6 +525,12 @@ impl NetworkChangeSender {
         }
     }
 
+    pub(crate) fn ping_relay(&self) {
+        for relay in &self.relay {
+            relay.ping();
+        }
+    }
+
     /// Rebinds underlying connections, if necessary.
     pub(crate) fn rebind(&self) -> std::io::Result<()> {
         let mut res = Ok(());

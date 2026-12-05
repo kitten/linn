@@ -7,12 +7,13 @@ use crate::{
 use iroh::{Endpoint, EndpointAddr, PublicKey, address_lookup::memory::MemoryLookup};
 use mdns_sd::{
     DaemonEvent, IfKind, ResolvedService, ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo,
+    VERIFY_TIMEOUT_DEFAULT,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{sync::Notify, task::JoinHandle};
 const SERVICE: &str = "_linn._udp.local.";
@@ -26,7 +27,7 @@ struct State {
     lookup: MemoryLookup,
     local: PublicKey,
     allowed: BTreeSet<PublicKey>,
-    seen: BTreeSet<PublicKey>,
+    seen: BTreeMap<PublicKey, Instant>,
     error: Option<String>,
 }
 impl State {
@@ -66,13 +67,23 @@ impl State {
             .chain(candidates.filter(|a| !a.ip().is_loopback()))
             .take(MAX_ADDRESSES)
             .collect();
+        // A re-browse replays cached results. Do not make an unchanged hint
+        // look fresh indefinitely or republish it to the endpoint.
+        if self.seen.contains_key(&id)
+            && self
+                .lookup
+                .get_endpoint_info(id)
+                .is_some_and(|info| info.to_endpoint_addr().ip_addrs().eq(addresses.iter()))
+        {
+            return;
+        }
         self.lookup.remove_endpoint_info(id);
         if !addresses.is_empty() {
             self.lookup.set_endpoint_info(
                 EndpointAddr::new(id)
                     .with_addrs(addresses.into_iter().map(iroh::TransportAddr::Ip)),
             );
-            self.seen.insert(id);
+            self.seen.insert(id, Instant::now());
         } else {
             self.seen.remove(&id);
         }
@@ -82,7 +93,7 @@ impl State {
         self.seen.remove(&id);
     }
     fn clear(&mut self) {
-        for id in std::mem::take(&mut self.seen) {
+        for (id, _) in std::mem::take(&mut self.seen) {
             self.lookup.remove_endpoint_info(id);
         }
         self.allowed.clear();
@@ -106,6 +117,44 @@ pub(crate) struct LocalLookup {
     task: JoinHandle<()>,
 }
 impl LocalLookup {
+    /// Queue fresh multicast queries without holding up the first dials.
+    pub(crate) fn refresh_for_sync(&self, targets: &[&str]) {
+        if !self.is_running() {
+            return;
+        }
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        let mut browse = false;
+        for endpoint in targets {
+            let Some(id) = unhex(endpoint)
+                .ok()
+                .and_then(|key| PublicKey::from_bytes(&key).ok())
+                .filter(|id| state.allowed.contains(id))
+            else {
+                continue;
+            };
+            if let Some(last) = state.seen.get_mut(&id) {
+                if now.saturating_duration_since(*last) < VERIFY_TIMEOUT_DEFAULT {
+                    continue;
+                }
+                // A cached PTR can suppress the browse response even when
+                // the service's port changed. Ask for SRV/address records.
+                if self
+                    .daemon
+                    .verify(format!("{}.{SERVICE}", id.to_z32()), VERIFY_TIMEOUT_DEFAULT)
+                    .is_ok()
+                {
+                    *last = now;
+                }
+            } else {
+                browse = true;
+            }
+        }
+        if browse {
+            self.changed.notify_one();
+        }
+    }
+
     pub(crate) fn start(
         endpoint: &Endpoint,
         lookup: MemoryLookup,
@@ -161,7 +210,7 @@ impl LocalLookup {
             lookup,
             local,
             allowed,
-            seen: BTreeSet::new(),
+            seen: BTreeMap::new(),
             error: None,
         }));
         let updates = state.clone();
@@ -169,17 +218,31 @@ impl LocalLookup {
         let refresh = changed.clone();
         let worker = daemon.clone();
         let task = tokio::spawn(async move {
+            let mut next_events = None;
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let result: std::result::Result<(), String> = async { loop {
                 tokio::select! {
-                    event = events.recv_async() => updates.lock().unwrap().event(event.map_err(|e| e.to_string())?),
+                    event = events.recv_async() => match event {
+                        Ok(event) => updates.lock().unwrap().event(event),
+                        Err(error) => match next_events.take() {
+                            Some(subscription) => events = subscription,
+                            None => return Err(error.to_string()),
+                        },
+                    },
                     event = monitor.recv_async() => match event.map_err(|e| e.to_string())? {
                         DaemonEvent::Error(error) => updates.lock().unwrap().error = Some(format!("mDNS: {error}").chars().take(256).collect()),
                         DaemonEvent::NameChange(_) => return Err("mDNS endpoint identity has a name conflict".to_string()),
                         _ => (),
                     },
-                    _ = refresh.notified() => { events = worker.browse(SERVICE).map_err(|e| e.to_string())?; },
+                    // mdns-sd drops the old sender when it installs the new
+                    // browse. Drain the old receiver first so a removal is not
+                    // lost before the new subscription replays cached results.
+                    _ = refresh.notified(), if next_events.is_none() => match worker.browse(SERVICE) {
+                        Ok(subscription) => next_events = Some(subscription),
+                        Err(mdns_sd::Error::Again) => (),
+                        Err(error) => return Err(error.to_string()),
+                    },
                     _ = tick.tick() => {
                         let metrics = worker.get_metrics().map_err(|e| e.to_string())?;
                         let values = tokio::time::timeout(Duration::from_secs(2), metrics.recv_async()).await.map_err(|_| "mDNS metrics stalled".to_string())?.map_err(|e| e.to_string())?;
@@ -207,7 +270,12 @@ impl LocalLookup {
         let allowed = members(membership)?;
         let mut state = self.state.lock().unwrap();
         if state.allowed != allowed {
-            let removed: Vec<_> = state.seen.difference(&allowed).copied().collect();
+            let removed: Vec<_> = state
+                .seen
+                .keys()
+                .copied()
+                .filter(|id| !allowed.contains(id))
+                .collect();
             for id in removed {
                 state.remove(id);
             }
@@ -279,7 +347,7 @@ mod tests {
             lookup: MemoryLookup::new(),
             local,
             allowed: BTreeSet::from([approved]),
-            seen: BTreeSet::new(),
+            seen: BTreeMap::new(),
             error: None,
         };
         state.resolved(&make(approved, "192.0.2.1", 12345, "1"));
@@ -291,7 +359,7 @@ mod tests {
         ] {
             state.resolved(&info);
         }
-        assert_eq!(state.seen, BTreeSet::from([approved]));
+        assert_eq!(state.seen.keys().copied().collect::<Vec<_>>(), [approved]);
         assert!(state.lookup.get_endpoint_info(unknown).is_none());
         state.event(ServiceEvent::ServiceRemoved(
             SERVICE.into(),
@@ -305,6 +373,68 @@ mod tests {
         state.resolved(&make(approved, "192.0.2.1", 12345, "1"));
         assert!(state.seen.is_empty());
     }
+    #[tokio::test]
+    #[ignore = "requires native loopback multicast"]
+    async fn sync_browse_refreshes_a_rebound_peer_without_restarting_the_browser() {
+        use iroh::{RelayMode, SecretKey, endpoint::presets};
+        async fn bind(key: &SecretKey) -> Endpoint {
+            Endpoint::builder(presets::Minimal)
+                .secret_key(key.clone())
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")
+                .unwrap()
+                .relay_mode(RelayMode::Disabled)
+                .bind()
+                .await
+                .unwrap()
+        }
+        let a_key = SecretKey::generate();
+        let b_key = SecretKey::generate();
+        let membership = Membership {
+            head: "0".repeat(64),
+            service: "https://unreachable.invalid".into(),
+            receipt_key: "0".repeat(64),
+            roots: BTreeSet::new(),
+            members: [&a_key, &b_key]
+                .into_iter()
+                .map(super::super::membership::endpoint)
+                .collect(),
+            revoked: BTreeSet::new(),
+            invitations: Default::default(),
+        };
+        let a = bind(&a_key).await;
+        let browser = LocalLookup::start(&a, MemoryLookup::new(), &membership).unwrap();
+        let wait_for = |port| {
+            let browser = &browser;
+            let target = b_key.public();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while browser.addresses(target) != [port] {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+        };
+        let old_b = bind(&b_key).await;
+        let old = old_b.bound_sockets()[0];
+        let ad = LocalLookup::start(&old_b, MemoryLookup::new(), &membership).unwrap();
+        wait_for(old).await;
+        drop(ad);
+        let b = bind(&b_key).await;
+        old_b.close().await;
+        let new = b.bound_sockets()[0];
+        assert_ne!(old, new);
+        let ad = LocalLookup::start(&b, MemoryLookup::new(), &membership).unwrap();
+        browser.refresh_for_sync(&[&b.id().to_string()]);
+        wait_for(new).await;
+        drop(ad);
+        drop(browser);
+        b.close().await;
+        a.close().await;
+    }
+
     #[tokio::test]
     #[ignore = "requires native loopback multicast"]
     async fn loopback_rediscovery_survives_both_endpoints_restarting_with_new_ports() {

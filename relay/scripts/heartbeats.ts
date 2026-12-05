@@ -5,12 +5,15 @@ import { once } from "node:events";
 import { performance } from "node:perf_hooks";
 import { createRuntime } from "../test/runtime.ts";
 
-// Forward real workerd Pongs: delay the second, discard the third. Never invent
-// replies or inspect/log authentication payloads.
+// Forward real workerd Pongs: delay the second and discard the third for the
+// idle test, or warm the active check with one real Pong before dropping replies.
 const runtime = await createRuntime(true);
 const sockets = new Set<Socket>();
 const timers = new Set<ReturnType<typeof setTimeout>>();
 const pongTimes: number[] = [];
+const active = process.argv[2] === "active";
+let activeSocket: Socket | undefined;
+let activeDropped = 0;
 const server = createServer();
 let command: ReturnType<typeof spawn> | undefined;
 try {
@@ -58,8 +61,15 @@ try {
         pending = pending.subarray(headerLength + length);
         if (opcode === 10) {
           pongTimes.push(performance.now());
-          if (pongTimes.length === 3) continue;
-          if (pongTimes.length === 2) {
+          if (active) {
+            if (activeSocket === client) {
+              activeDropped++;
+              continue;
+            }
+            activeSocket ??= client;
+          } else if (pongTimes.length === 3) {
+            continue;
+          } else if (pongTimes.length === 2) {
             const timer = setTimeout(() => {
               timers.delete(timer);
               if (!client.destroyed) client.write(frame);
@@ -78,7 +88,7 @@ try {
   assert.ok(proxy && typeof proxy !== "string");
   command = spawn("cargo", ["test", "--test", "relay_interop", "native_iroh_relay_only_roundtrip", "--", "--ignored", "--nocapture"], {
     cwd: new URL("../../", import.meta.url),
-    env: { ...process.env, LINN_RELAY_TEST_URL: `http://127.0.0.1:${proxy.port}/`, LINN_RELAY_TEST_HEARTBEATS: "1" },
+    env: { ...process.env, LINN_RELAY_TEST_URL: `http://127.0.0.1:${proxy.port}/`, LINN_RELAY_TEST_HEARTBEATS: active ? "active" : "1" },
     stdio: "inherit", timeout: 150_000,
   });
   const result = await new Promise<number | null>((resolve, reject) => {
@@ -86,13 +96,17 @@ try {
     command!.once("exit", resolve);
   });
   assert.equal(result, 0, "native client must tolerate delay and recover from a missing Pong");
-  assert.ok(pongTimes.length >= 4, "reconnected client must receive a real Pong");
-  assert.ok(pongTimes[1]! - pongTimes[0]! >= 29_000, "idle checks must use the longer interval");
-  assert.ok(pongTimes[2]! - pongTimes[1]! >= 31_000, "received Pong must postpone the next check");
-  assert.ok(pongTimes[3]! - pongTimes[2]! >= 14_000, "missing Pong must receive the periodic grace period");
+  if (!active) {
+    assert.ok(pongTimes.length >= 4, "reconnected client must receive a real Pong");
+    assert.ok(pongTimes[1]! - pongTimes[0]! >= 29_000, "idle checks must use the longer interval");
+    assert.ok(pongTimes[2]! - pongTimes[1]! >= 31_000, "received Pong must postpone the next check");
+    assert.ok(pongTimes[3]! - pongTimes[2]! >= 14_000, "missing Pong must receive the periodic grace period");
+  } else {
+    assert.equal(activeDropped, 1, "repeated checks must share the outstanding Ping");
+  }
   const state = await (await runtime.dispatchFetch("https://local/_inspect")).json() as { probeTraffic: { https: number; captivePortal: number } };
   assert.deepEqual(state.probeTraffic, { https: 0, captivePortal: 0 });
-  console.log("periodic control heartbeat delay, timeout and reconnect checks passed");
+  console.log(active ? "explicit relay check timed out and reconnected in place" : "periodic control heartbeat delay, timeout and reconnect checks passed");
 } finally {
   if (command && command.exitCode === null) command.kill("SIGTERM");
   for (const timer of timers) clearTimeout(timer);

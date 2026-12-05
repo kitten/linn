@@ -86,15 +86,23 @@ impl Startup {
         let membership = store::membership(&peer.store, None)
             .await?
             .ok_or_else(|| protocol("membership missing"))?;
-        let slots = Arc::new(Semaphore::new(8));
-        let mut dials = BTreeMap::new();
-        for target in membership
+        let targets: Vec<_> = membership
             .members
             .iter()
             .filter(|id| *id != &peer.local && !membership.revoked.contains(*id))
             .take(8)
-        {
-            let target = target.clone();
+            .map(String::as_str)
+            .collect();
+        if !targets.is_empty() {
+            if let Some(discovery) = &peer.discovery {
+                discovery.refresh_for_sync(&targets);
+            }
+            peer.endpoint.check_relay();
+        }
+        let slots = Arc::new(Semaphore::new(8));
+        let mut dials = BTreeMap::new();
+        for target in targets {
+            let target = target.to_owned();
             let owner = peer.clone();
             // Reserve before spawning: verified contacts must not consume every
             // permit while awaiting an unpolled speculative task's adoption.

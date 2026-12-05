@@ -259,7 +259,15 @@ impl RelayNetworkChangeSender {
 
     /// Triggers an immediate health check on relay connections after a network change.
     pub(super) fn check_connection_after_network_change(&self) {
-        self.send_relay_actor(RelayActorMessage::CheckConnectionAfterNetworkChange);
+        self.send_relay_actor(RelayActorMessage::CheckConnection {
+            check_local_ip: true,
+        });
+    }
+
+    pub(super) fn ping(&self) {
+        self.send_relay_actor(RelayActorMessage::CheckConnection {
+            check_local_ip: false,
+        });
     }
 
     pub(super) fn rebind(&self) -> io::Result<()> {

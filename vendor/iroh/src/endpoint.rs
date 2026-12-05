@@ -1700,6 +1700,13 @@ impl Endpoint {
         self.inner.network_change().await;
     }
 
+    /// Request a best-effort immediate relay health check or wake relay backoff.
+    ///
+    /// This does not refresh interfaces, wait for a Pong, or report reachability.
+    pub fn check_relay(&self) {
+        self.inner.check_relay();
+    }
+
     // # Methods to update internal state.
 
     /// Sets the initial user-defined data to be published in Address Lookups for this endpoint.

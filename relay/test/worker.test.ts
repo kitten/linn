@@ -311,6 +311,35 @@ test("negotiated dial checks correlate absence and survive target reconnect with
   await disconnect(replacement, source);
 });
 
+test("a stalled target remains registered until its send checkpoint expires", async () => {
+  const keys = await Promise.all([device(), device()]);
+  await enroll(keys.map(key => key.pair));
+  const source = await connected(keys[0]!, { "x-linn-dial-check": "1" });
+  const target = await connected(keys[1]!);
+  const check = async (token: number) => {
+    const payload = targetToken(keys[1]!.publicKey, token);
+    const reply = next(source, 15);
+    source.send(frame(14, payload));
+    const result = decode(await reply).payload;
+    assert.deepEqual(result.subarray(0, 48), payload);
+    return result[48];
+  };
+  const checkpoint = next(target, 9);
+  const packet = new Uint8Array(64 * 1024);
+  packet.set(keys[1]!.publicKey);
+  source.send(frame(4, packet));
+  await checkpoint; // Do not answer the ordered-send checkpoint.
+  const expired = closed(target, 40_000);
+  assert.equal(await check(1), 1);
+  const duplicate = await connect(keys[1]!);
+  assert.equal(decode(await duplicate.result).kind, 13);
+  assert.equal(await expired, 1008);
+  assert.equal(await check(2), 0);
+  const replacement = await connected(keys[1]!);
+  assert.equal(await check(3), 1);
+  await disconnect(replacement, source);
+});
+
 test("negotiated registration watches survive notifications, close setup races and fence unsubscribe", async () => {
   const keys = await Promise.all([device(), device()]);
   await enroll(keys.map(key => key.pair));
