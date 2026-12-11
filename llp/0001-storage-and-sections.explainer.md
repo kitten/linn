@@ -518,6 +518,8 @@ write triggers maintain these in the same transaction as original records,
 incoming staging and tombstones; inventory reads do not load bodies. Preserve
 an existing ID's ordinal through staging/publication and index repair so source
 cutoffs remain stable. This index contains no item history or original copies.
+Version 12 adds the per-store peer-name cache specified in LLP 0008; it changes
+no original records, signed membership events or retrieval indexes.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 

@@ -9,6 +9,7 @@ pub mod discovery_job;
 pub mod failure;
 pub mod jobs;
 pub mod membership;
+pub mod names;
 pub mod pairing;
 pub(crate) mod peer;
 pub(crate) mod progress;

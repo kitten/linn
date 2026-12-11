@@ -74,6 +74,32 @@ async fn state(tx: &libsql::Connection, head: &str) -> Result<Option<Membership>
 }
 
 impl Replica {
+    pub async fn mesh_names(&self) -> Result<crate::mesh::names::Names> {
+        let tx = self.transaction(TransactionBehavior::Deferred).await?;
+        let mut rows = tx
+            .query(
+                "SELECT endpoint,name FROM mesh_peer_names ORDER BY endpoint",
+                (),
+            )
+            .await?;
+        let mut names = crate::mesh::names::Names::new();
+        while let Some(row) = rows.next().await? {
+            names.insert(row.get(0)?, row.get(1)?);
+        }
+        Ok(names)
+    }
+
+    pub async fn mesh_cache_name(&self, peer: &str, name: &str) -> Result<()> {
+        self.mesh_authorize(peer).await?;
+        if !crate::mesh::names::valid(name) {
+            return Ok(());
+        }
+        let tx = self.transaction(TransactionBehavior::Immediate).await?;
+        tx.execute("INSERT INTO mesh_peer_names(endpoint,name) VALUES(?,?) ON CONFLICT(endpoint) DO UPDATE SET name=excluded.name WHERE name<>excluded.name", params![peer, name]).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub(crate) async fn mesh_known_event(&self, hash: &str) -> Result<bool> {
         let mut rows = self
             .db
@@ -435,6 +461,7 @@ impl Replica {
                 Action::Genesis { .. } | Action::Redeem { .. }
             );
         if advances || enrolls {
+            tx.execute("DELETE FROM mesh_peer_names WHERE endpoint NOT IN (SELECT value FROM json_each(?))", [serde_json::to_string(&verified.members)?]).await?;
             let active = verified.members.contains(&local);
             tx.execute("UPDATE mesh_identity SET head=?,enabled=CASE WHEN ? THEN enabled ELSE 0 END,pending_leave=CASE WHEN ? THEN pending_leave ELSE 0 END WHERE singleton=1", params![hash, active, active]).await?;
         }
@@ -597,6 +624,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn names_are_authorized_persistent_changed_only_and_pruned() {
+        let (root, replica) = replica().await;
+        let events = vectors();
+        for event in &events[..3] {
+            replica.mesh_accept(event).await.unwrap();
+        }
+        let state = replica.mesh_membership(None).await.unwrap().unwrap();
+        replica.mesh_enable(&state.head).await.unwrap();
+        let peer = endpoint(&SecretKey::from_bytes(&[2; 32]));
+        replica
+            .mesh_cache_name(&peer, "agent@macbook")
+            .await
+            .unwrap();
+        let changes: i64 = replica
+            .db
+            .query("SELECT total_changes()", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        replica
+            .mesh_cache_name(&peer, "agent@macbook")
+            .await
+            .unwrap();
+        let unchanged: i64 = replica
+            .db
+            .query("SELECT total_changes()", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(changes, unchanged);
+        replica.mesh_cache_name(&peer, "bad\nname").await.unwrap();
+        assert!(
+            replica
+                .mesh_cache_name(&endpoint(&SecretKey::generate()), "intruder")
+                .await
+                .is_err()
+        );
+        drop(replica);
+        let replica = Replica::open_private_mesh(&root.path().join("store.db"))
+            .await
+            .unwrap();
+        assert_eq!(replica.mesh_names().await.unwrap()[&peer], "agent@macbook");
+        replica
+            .mesh_cache_name(&peer, "agent@renamed")
+            .await
+            .unwrap();
+        assert_eq!(replica.mesh_names().await.unwrap()[&peer], "agent@renamed");
+        replica.mesh_reset_identity().await.unwrap();
+        assert!(replica.mesh_names().await.unwrap().is_empty());
+        // Replay through the fixture's revocation to prune the revoked name.
+        let (_root, replica) = self::replica().await;
+        for event in &events[..3] {
+            replica.mesh_accept(event).await.unwrap();
+        }
+        let state = replica.mesh_membership(None).await.unwrap().unwrap();
+        replica.mesh_enable(&state.head).await.unwrap();
+        let local = endpoint(&SecretKey::from_bytes(&[1; 32]));
+        replica
+            .mesh_cache_name(&local, "phil@macbook")
+            .await
+            .unwrap();
+        for event in &events[3..] {
+            replica.mesh_accept(event).await.unwrap();
+        }
+        assert!(!replica.mesh_names().await.unwrap().contains_key(&local));
+    }
+
+    #[tokio::test]
     async fn accepted_history_pending_retries_and_revocation_survive_reopen() {
         let (root, replica) = replica().await;
         let events = vectors();
@@ -679,7 +784,9 @@ mod tests {
             .unwrap();
         replica
             .db
-            .execute_batch("DROP TABLE sync_incoming; PRAGMA user_version=7;")
+            .execute_batch(
+                "DROP TABLE mesh_peer_names; DROP TABLE sync_incoming; PRAGMA user_version=7;",
+            )
             .await
             .unwrap();
         drop(replica);
@@ -718,7 +825,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_invitation_history_uses_linear_persistent_cache_space() {
-        let (_root, replica) = replica().await;
+        let (_root, replica) = self::replica().await;
         let receipt = SecretKey::from_bytes(&[9; 32]);
         let owner = SecretKey::from_bytes(&[1; 32]);
         let genesis = vectors().remove(0);

@@ -56,6 +56,11 @@ impl Application {
         let buffers = self.mesh_buffers.clone();
         let replica = self.replica().await?;
         Ok(match step {
+            Step::Names => MeshValue::Names(replica.mesh_names().await?),
+            Step::CacheName { peer, name } => {
+                replica.mesh_cache_name(&peer, &name).await?;
+                MeshValue::Done
+            }
             Step::Identity => MeshValue::Identity(if replica.mesh_enrolled().await? {
                 replica.mesh_identity().await?
             } else {

@@ -96,6 +96,17 @@ restarting an owner rebuilds them from discovery. Status identifies peers by
 endpoint key. Network state never enters original envelopes or another client
 database.
 
+## Peer names
+
+Optional peer names are display metadata keyed by endpoint identity. They never
+select a peer or change membership. Migration 12 adds `mesh_peer_names(endpoint,name)`
+to the selected local libSQL file. Cache writes require current membership
+authorization and update changed values only. Preserve cached names across restarts,
+prune entries outside membership when its verified head advances, and clear them
+on identity reset. No second cache file or original-data enrichment is introduced.
+Names must be nonblank UTF-8, at most 128 bytes, and contain no control, format,
+line-separator or paragraph-separator characters.
+
 ## XDG locations and account context
 
 Mesh support preserves LLP 0004's Unix path precedence: explicit `--store`,

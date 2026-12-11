@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0009-retire-hints.sql"),
     include_str!("0010-sync-staging.sql"),
     include_str!("0011-sync-sizes.sql"),
+    include_str!("0012-peer-names.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 

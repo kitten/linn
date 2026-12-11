@@ -6,6 +6,11 @@ use std::sync::Arc;
 
 pub enum Step {
     Identity,
+    Names,
+    CacheName {
+        peer: String,
+        name: String,
+    },
     CreateIdentity(String),
     Pin(String),
     Membership(Option<String>),
@@ -57,6 +62,7 @@ pub enum Step {
 }
 pub enum Value {
     Identity(Option<Identity>),
+    Names(super::names::Names),
     Membership(Option<Membership>),
     Accepted(String),
     KnownEvent(bool),

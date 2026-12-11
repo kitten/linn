@@ -177,7 +177,7 @@ impl Replica {
         private_store(&self.path)?;
         let tx = self.transaction(TransactionBehavior::Immediate).await?;
         tx.execute_batch(
-            "DELETE FROM mesh_pending; DELETE FROM mesh_roots; DELETE FROM mesh_event_ids; DELETE FROM mesh_successors; DELETE FROM mesh_membership_states; DELETE FROM mesh_events; DELETE FROM mesh_identity;",
+            "DELETE FROM mesh_peer_names; DELETE FROM mesh_pending; DELETE FROM mesh_roots; DELETE FROM mesh_event_ids; DELETE FROM mesh_successors; DELETE FROM mesh_membership_states; DELETE FROM mesh_events; DELETE FROM mesh_identity;",
         )
         .await?;
         tx.execute(
