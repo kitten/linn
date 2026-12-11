@@ -163,3 +163,56 @@ test("matching history heads omit replay only after current reader authorization
   const revoked = await commit(await proposal([invited.state.head], { kind: "revoke", actor: owner.id, subject: owner.id }, [owner]), [invited.state]);
   assert.equal((await history(owner, null, null, revoked.state.head)).status, 403);
 });
+
+async function namedHistory(owner: Identity, name?: unknown, knownHead?: string, after: string | null = null, invitation: string | null = null) {
+  const request = { version: 2, service, key: owner.id, expires: Math.floor(Date.now() / 1000) + 60,
+    nonce: id(), after, invitation, ...(name === undefined ? {} : { name }) };
+  return runtime.dispatchFetch(`${service}/v2/history`, { method: "POST",
+    headers: knownHead ? { "x-linn-known-head": knownHead } : {},
+    body: canonical({ request, signature: await sign(owner.privateKey, READ_DOMAIN, request) }) });
+}
+
+test("names persist without overlapping sessions, including unchanged heads and object eviction", async () => {
+  const a = await identity(); const b = await identity(); const delegated = await identity();
+  const first = await genesis(a);
+  const invite = await invitation(a, first.state, delegated);
+  const joined = await commit(await proposal([invite.state.head], { kind: "redeem", actor: b.id, invitation: invite.state.head }, [b, delegated]), [invite.state]);
+  // Neither peer needs a relay WebSocket or a connection to the other peer.
+  const published = await namedHistory(a, "agent@macbook", joined.state.head);
+  assert.equal(published.status, 200);
+  assert.deepEqual(await published.json(), { version: 2, head: joined.state.head, events: [], after: null, more: false, names: { [a.id]: "agent@macbook" } });
+  await runtime.unsafeEvictDurableObject("relay", "RelayCoordinator", { name: "private-mesh-v1", webSockets: "hibernate" });
+  const later = await namedHistory(b, "agent@desktop", joined.state.head);
+  assert.equal(later.status, 200);
+  const expected = { [a.id]: "agent@macbook", [b.id]: "agent@desktop" };
+  assert.deepEqual((await later.json() as { names: Record<string, string> }).names, expected);
+  const legacy = await history(a, null, null, joined.state.head);
+  assert.deepEqual(await legacy.json(), { version: 1, head: joined.state.head, events: [], after: null, more: false });
+  assert.equal((await namedHistory(a, "agent@renamed", joined.state.head)).status, 200);
+  expected[a.id] = "agent@renamed";
+  for (const invalid of ["", "x".repeat(129), "a\n", "a\u202eb", 42]) {
+    const response = await namedHistory(a, invalid, joined.state.head);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json() as { names: Record<string, string> }).names, expected);
+  }
+});
+
+test("name snapshots exclude other meshes, invitation readers, later pages and revoked members", async () => {
+  const a = await identity(); const b = await identity(); const delegated = await identity(); const stranger = await identity();
+  const first = await genesis(a); const unrelated = await genesis(stranger);
+  await namedHistory(a, "a@host");
+  await namedHistory(stranger, "private@other");
+  const invite = await invitation(a, first.state, delegated);
+  const offered = await namedHistory(delegated, "fake@invitation", invite.state.head, null, invite.state.head);
+  assert.equal(offered.status, 200);
+  assert.equal("names" in (await offered.json() as object), false);
+  const joined = await commit(await proposal([invite.state.head], { kind: "redeem", actor: b.id, invitation: invite.state.head }, [b, delegated]), [invite.state]);
+  const response = await namedHistory(b, "b@host", joined.state.head);
+  assert.deepEqual((await response.json() as { names: Record<string, string> }).names, { [a.id]: "a@host", [b.id]: "b@host" });
+  const page = await namedHistory(a, "ignored@page", undefined, "0000000000000001");
+  assert.equal("names" in (await page.json() as object), false);
+  const revoked = await commit(await proposal([joined.state.head], { kind: "revoke", actor: a.id, subject: b.id }, [a]), [joined.state]);
+  assert.equal((await namedHistory(b, "revoked@host", revoked.state.head)).status, 403);
+  assert.deepEqual((await (await namedHistory(a, undefined, revoked.state.head)).json() as { names: Record<string, string> }).names, { [a.id]: "a@host" });
+  assert.deepEqual((await (await namedHistory(stranger, undefined, unrelated.state.head)).json() as { names: Record<string, string> }).names, { [stranger.id]: "private@other" });
+});

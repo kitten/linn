@@ -61,7 +61,7 @@ export class RelayCoordinator extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (["/v1/service", "/v1/events", "/v1/history"].includes(path)) {
+    if (["/v1/service", "/v1/events", "/v1/history", "/v2/history"].includes(path)) {
       const result = await this.control.fetch(request);
       if (path === "/v1/events" && result.ok) this.ctx.waitUntil(this.refreshEnrollment());
       return result;

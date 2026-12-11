@@ -9,6 +9,9 @@ import { readState, writeState, deleteState } from "./state.ts";
 interface ReceiptKey { private: number[]; public: string }
 interface StoredEvent { acceptance: Acceptance; cursor: string }
 interface OrderEntry { hash: string; root: string }
+const validName = (value: unknown): value is string => typeof value === "string"
+  && value.trim().length > 0 && new TextEncoder().encode(value).length <= 128
+  && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
 
 function json(value: unknown, status = 200): Response {
   return new Response(canonical(value), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -92,7 +95,9 @@ export class ControlPlane {
       }
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
       if (url.pathname === "/v1/events") return await this.commit(request, url.origin);
-      if (url.pathname === "/v1/history") return await this.history(request, url.origin);
+      if (url.pathname === "/v1/history" || url.pathname === "/v2/history") {
+        return await this.history(request, url.origin, url.pathname === "/v2/history" ? 2 : 1);
+      }
       return json({ error: "not found" }, 404);
     } catch (error) {
       if (error instanceof MembershipError) return json({ error: error.message }, error.status);
@@ -151,21 +156,26 @@ export class ControlPlane {
       for (const root of state.roots) await tx.put(`root:${root}`, eventHash);
       for (const member of [...state.members, ...state.revoked]) await tx.put(`member:${member}`, root);
       for (const member of state.members) await tx.put(`active:${member}`, root);
-      for (const member of state.revoked) await tx.delete(`active:${member}`);
+      for (const member of state.revoked) {
+        await tx.delete(`active:${member}`);
+        await tx.delete(`name:${member}`);
+      }
       if (action.kind === "invite") await tx.put(`invitation-key:${action.key}`, { root, invitation: eventHash });
       return accepted;
     });
     return json(accepted);
   }
 
-  private async history(request: Request, service: string): Promise<Response> {
+  private async history(request: Request, service: string, version: 1 | 2): Promise<Response> {
     const value = await body(request);
     object(value, ["request", "signature"]);
-    object(value.request, ["version", "service", "key", "expires", "nonce", "after", "invitation"]);
+    object(value.request);
+    object(value.request, ["version", "service", "key", "expires", "nonce", "after", "invitation",
+      ...(version === 2 && "name" in value.request ? ["name"] : [])]);
     const auth = value.request;
     origin(auth.service); key(auth.key); key(auth.nonce);
     const now = Math.floor(Date.now() / 1000);
-    if (auth.version !== 1 || auth.service !== service || !Number.isSafeInteger(auth.expires)
+    if (auth.version !== version || auth.service !== service || !Number.isSafeInteger(auth.expires)
       || (auth.expires as number) <= now || (auth.expires as number) > now + 120
       || !(auth.after === null || (typeof auth.after === "string" && /^\d{16}$/.test(auth.after)))
       || !(auth.invitation === null || typeof auth.invitation === "string") || typeof value.signature !== "string") {
@@ -191,10 +201,24 @@ export class ControlPlane {
           || invitation.closed || now < invitation.not_before || now >= invitation.expires
           || !state.members.includes(invitation.issuer)) throw new MembershipError("invitation unavailable", 403);
       }
+      // Names are an optional side channel, never signed membership history.
+      // Invitation readers can read history but cannot publish or receive names.
+      const metadata: { names?: Record<string, string> } = {};
+      if (version === 2 && auth.invitation === null && auth.after === null) {
+        if (validName(auth.name)) {
+          const previous = await tx.get<string>(`name:${publicKey}`);
+          if (previous !== auth.name) await tx.put(`name:${publicKey}`, auth.name);
+        }
+        const names = await tx.get<string>(state.members.map(member => `name:${member}`));
+        metadata.names = Object.fromEntries(state.members.flatMap(member => {
+          const name = names.get(`name:${member}`);
+          return validName(name) ? [[member, name]] : [];
+        }));
+      }
       const knownHead = request.headers.get("x-linn-known-head");
       if (knownHead !== null) key(knownHead);
       if (knownHead === state.head) {
-        return { version: 1, head: state.head, events: [], after: auth.after, more: false };
+        return { version, head: state.head, events: [], after: auth.after, more: false, ...metadata };
       }
       // Merge bounded ranges from this component's root ancestries only.
       const candidates: { cursor: string; hash: string }[] = [];
@@ -209,7 +233,7 @@ export class ControlPlane {
       const events: Acceptance[] = [];
       for (const row of selected) events.push((await tx.get<StoredEvent>(`event:${row.hash}`))!.acceptance);
       const last = selected.at(-1)?.cursor ?? auth.after;
-      return { version: 1, head: state.head, events, after: last, more: selected.length === 16 };
+      return { version, head: state.head, events, after: last, more: selected.length === 16, ...metadata };
     });
     return json(page);
   }

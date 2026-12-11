@@ -9,7 +9,7 @@ export interface IngressEnv {
 export async function ingress(request: Request, env: IngressEnv): Promise<Response | undefined> {
   const path = new URL(request.url).pathname;
   const method = ["/health", "/ping", "/v1/service", "/relay"].includes(path) ? "GET"
-    : ["/v1/events", "/v1/history"].includes(path) ? "POST" : undefined;
+    : ["/v1/events", "/v1/history", "/v2/history"].includes(path) ? "POST" : undefined;
   if (!method) return new Response("not found", { status: 404 });
   if (request.method !== method) return new Response("method not allowed", { status: 405, headers: { allow: method } });
   const length = request.headers.get("content-length");

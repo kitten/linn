@@ -4,7 +4,10 @@ This package implements device-signed mesh membership and the Iroh 1.4.1
 WebSocket relay in [LLP 0008](../llp/0008-mesh-synchronization.explainer.md).
 The native daemon uses it for pairing, membership updates and private relayed
 peer connections. Explicit `linn sync` jobs exchange originals between peers;
-the Worker stores membership metadata and never holds a store replica.
+the Worker stores membership metadata and optional peer display names, and never
+holds a store replica. Name-aware clients use `/v2/history` to publish their own
+name and retrieve cached names for current mesh members, including offline ones.
+The existing `/v1/history` API remains unchanged for older clients.
 The native protocol and account-isolation contracts are specified in the LLP.
 
 Only current members of the same mesh may exchange datagrams. Relay tests use

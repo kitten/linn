@@ -116,8 +116,8 @@ Compact positional inventory rows retain their exact shape. Required behavior
 changes still need a transport upgrade, rather than a silently ignored field.
 
 Exchange names through the existing membership handshake without additional
-messages, signatures, relay requests or discovery announcements. Accept a name
-only after the authenticated endpoint passes membership authorization and proof
+peer messages or discovery announcements. Accept a directly learned name only
+after the authenticated endpoint passes membership authorization and proof
 completion. Names must be nonblank UTF-8, at most 128 bytes, and contain no control,
 format, line-separator or paragraph-separator characters. Missing, wrong-type or
 unusable names are ignored without failing the handshake. Name-cache failures do
@@ -128,11 +128,48 @@ writes still revalidate membership when executed. Handshake completion and its
 permit never wait for a cache acknowledgement or name persistence.
 
 Migration 12 creates `mesh_peer_names(endpoint,name)` in the selected local libSQL
-file. Cache only directly learned names, update changed values only, and retain
-them across restarts for offline presentation. Prune entries outside current
-membership when its verified head advances; reset clears the cache. There is no
-second cache file, relay distribution, name forwarding, expiry timer or uniqueness
-registry. Peers not yet contacted remain identifiable by their full endpoint IDs.
+file. Cache directly learned names and names returned by the configured service's
+authenticated metadata exchange, update changed values only, and retain them
+across restarts for offline presentation. Prune entries outside current membership
+when its verified head advances; reset clears the cache. There is no second cache
+file, expiry timer or uniqueness registry. Unknown peers remain identifiable by
+full endpoint IDs.
+
+`POST /v2/history` reuses history authorization, pagination and the equal-head
+shortcut. Its version-2 signed read may include the requester's own optional
+`name`; the signature covers that field under the existing read domain. Verify
+current membership and request expiry in the same transaction as name publication
+and snapshot selection. Invalid labels are ignored, never membership failures.
+Persist the last valid name per endpoint in the coordinator's durable storage,
+writing changed values only. Disconnections do not expire names. Revocation
+removes them, and snapshots include only the requesting device's current members.
+Invitation readers neither publish nor receive names. Return a bounded `names`
+lookup on the first page even when the head matches; later pages omit it. These
+labels are service-visible display metadata, not signed membership facts or
+identity evidence. Do not change event/receipt signatures or Iroh relay frames.
+
+Keep `/v1/history` request and response shapes unchanged. Native device refreshes
+try v2 and fall back to v1 only on HTTP 404, never on authorization, validation,
+timeout or server failures. After fallback, retain v1 for the remaining pages of
+that refresh instead of probing v2 repeatedly. Invitation reads retain v1. Validate canonical JSON
+before decoding unsigned reply fields so future optional metadata can be ignored
+without losing the canonical/duplicate-field check; signed nested objects remain
+strict. Filter invalid IDs/labels and discard oversized metadata maps independently
+of valid history. Normal refreshes offer names only after verifying the returned
+membership; startup metadata is filtered against locally verified membership.
+Recheck source service, local endpoint and current authorization when queued cache
+writes execute. Missing entries do not delete cached labels.
+
+On each passive peer startup, run one cancellable background name exchange using
+the locally verified head. Consume only its metadata; do not replay membership,
+retry uncertain proposals or start a record job. Use five-second request timeouts
+and retry service unavailability with delays 1, 2, 4 seconds up to a 60-second cap
+until the exchange succeeds. Other failures and successful v1 fallback end the
+startup task. Stop/reset/leave/identity replacement cancels it. Network or optional
+cache work never gates transport startup, commands or shutdown; normal membership
+refreshes also offer metadata through the bounded nonblocking cache lane. There
+is no successful-exchange polling or push subscription: later name changes arrive
+on the next refresh or startup. Devices need not be online together.
 
 Local status, reports and checked-peer progress carry one optional ID-to-name
 lookup per output. Populate it from this store's cache and running peer's local
@@ -430,10 +467,11 @@ therefore share one routing authority; merging does not need to move sockets
 between objects or build cross-object packet forwarding. This is one Worker
 deployment, not one Worker for each peer or mesh.
 
-The control API is `GET /v1/service`, `POST /v1/events` and `POST /v1/history`.
+The control API is `GET /v1/service`, `POST /v1/events`, `POST /v1/history`
+and the optional name-aware `POST /v2/history` described under [Peer names](#peer-names).
 The relay upgrade is `/relay`; `/ping` is a latency probe and `/health` is a
 minimal health response. Health probes require no version header. Control API
-compatibility is carried by the `/v1/` paths and versioned payloads; no separate
+compatibility is carried by versioned paths and payloads; no separate
 HTTP version header is required. Relay upgrades must offer
 `Sec-WebSocket-Protocol: iroh-relay-v2`; reject missing or unsupported offers
 before opening a socket and echo the selected subprotocol on success.
