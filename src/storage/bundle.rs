@@ -231,6 +231,14 @@ struct Attribution {
 }
 
 pub async fn import_bundle(replica: &Replica, staged: std::fs::File) -> Result<Imported> {
+    import_bundle_with_tombstones(replica, staged, |_| {}).await
+}
+
+pub(crate) async fn import_bundle_with_tombstones(
+    replica: &Replica,
+    staged: std::fs::File,
+    mut tombstone: impl FnMut(&str),
+) -> Result<Imported> {
     let mut reader = BufReader::new(staged);
     let result: Result<Imported> = async {
         let mut counts = Imported {
@@ -251,6 +259,9 @@ pub async fn import_bundle(replica: &Replica, staged: std::fs::File) -> Result<I
                     counts.changed += 1;
                 } else {
                     counts.unchanged += 1;
+                }
+                if item.envelope.is_none() {
+                    tombstone(&item.id);
                 }
                 if let Some(attribution) = writer {
                     *authors.entry(attribution.writer).or_default() += 1;

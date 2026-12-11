@@ -2295,7 +2295,12 @@ refusing existing paths; omission or `-` writes stdout. Import stages and
 checks the complete framing, count, digest and every item hash before any
 merge. A conflict during merge can leave earlier items committed; publish those
 before returning the error, naming recovery if publication also fails. Retry is
-safe. Successful import publishes indexes once and reports changed/unchanged
+safe. After each accepted tombstone commit (including an unchanged tombstone),
+invalidate registered mesh buffers under the same rules as received sync
+tombstones, before proceeding to the next item or returning from import.
+A later conflict or publication failure does not undo this invalidation;
+unaccepted tombstones do not invalidate buffers. Successful import publishes
+indexes once and reports changed/unchanged
 item counts (JSON with `--json`). Export always emits the bundle format
 regardless of `--json`; errors go to stderr, with no routine exported-item
 count. Empty bundles succeed.

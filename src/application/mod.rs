@@ -300,9 +300,15 @@ impl Application {
                         .as_mut()
                         .ok_or_else(|| Error::Invalid("missing import input".into()))?,
                 ))?;
+                let buffers = self.mesh_buffers.clone();
                 let replica = self.replica().await?;
                 return Ok(Value::Imported(
-                    crate::storage::bundle::import_bundle(replica, staged).await?,
+                    crate::storage::bundle::import_bundle_with_tombstones(replica, staged, |id| {
+                        if let Some(buffers) = &buffers {
+                            buffers.forget_committed(id);
+                        }
+                    })
+                    .await?,
                 )
                 .into());
             }

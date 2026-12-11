@@ -197,6 +197,144 @@ mod tests {
             body_hash: None,
         }
     }
+    fn bundle_input(items: &[Item]) -> std::fs::File {
+        use sha2::{Digest, Sha256};
+        use std::io::{Seek, SeekFrom, Write};
+        let mut input = tempfile::tempfile().unwrap();
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({"format": "linn-export", "version": 1})
+        )
+        .unwrap();
+        let mut digest = Sha256::new();
+        for item in items {
+            let line = format!("{}\n", serde_json::json!({"type": "item", "item": item}));
+            digest.update(line.as_bytes());
+            input.write_all(line.as_bytes()).unwrap();
+        }
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({
+                "type": "end", "count": items.len(), "sha256": format!("{:x}", digest.finalize())
+            })
+        )
+        .unwrap();
+        input.seek(SeekFrom::Start(0)).unwrap();
+        input
+    }
+
+    #[tokio::test]
+    async fn import_erases_only_accepted_tombstones_even_when_a_later_item_fails() {
+        use crate::{
+            application::{Application, Caller, Operation},
+            storage::{Store, sync::Replica},
+        };
+        for outcome in ["success", "conflict", "rejected_tombstone"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let records = ["a", "b", "c"]
+                .map(|id| {
+                    serde_json::from_value(
+                        serde_json::json!({"id": id, "body": format!("Original text for {id}.")}),
+                    )
+                    .unwrap()
+                })
+                .to_vec();
+            drop(Store::build(&path, records).await.unwrap());
+            let replica = Replica::open(&path).await.unwrap();
+            let buffers = Arc::new(Buffers::default());
+            let original = replica.get("a", None).await.unwrap().unwrap();
+            let deleted = buffers.original(original.clone());
+            let unaffected = buffers.original(replica.get("c", None).await.unwrap().unwrap());
+            let rejected = buffers.original(replica.get("b", None).await.unwrap().unwrap());
+            let pending = buffers
+                .receive(
+                    buffers.epoch(),
+                    Entry {
+                        id: "a".into(),
+                        hash: None,
+                    },
+                )
+                .unwrap();
+            drop(replica);
+            let tombstone = |id: &str| Item {
+                id: id.into(),
+                envelope: None,
+                envelope_hash: None,
+                body_hash: None,
+            };
+            let mut items = vec![tombstone("a")];
+            if outcome == "conflict" {
+                let envelope = serde_json::to_string(&serde_json::json!({
+                    "id": "b", "body": "Conflicting text."
+                }))
+                .unwrap();
+                let record: crate::storage::record::Record =
+                    serde_json::from_str(&envelope).unwrap();
+                items.push(Item {
+                    id: "b".into(),
+                    envelope_hash: Some(crate::storage::record::hash(envelope.as_bytes())),
+                    body_hash: Some(record.body_hash()),
+                    envelope: Some(envelope),
+                });
+            } else if outcome == "rejected_tombstone" {
+                let database = libsql::Builder::new_local(&path).build().await.unwrap();
+                database.connect().unwrap().execute_batch(
+                    "CREATE TRIGGER reject_import BEFORE INSERT ON sync_incoming WHEN NEW.id='b' BEGIN SELECT RAISE(ABORT,'fixture rejection'); END;"
+                ).await.unwrap();
+                items.extend([tombstone("b"), tombstone("c")]);
+            }
+            let caller = || Caller {
+                scope: None,
+                writer: None,
+                diagnostics: Default::default(),
+            };
+            let mut app = Application::new(path.clone());
+            app.mesh_buffers = Some(buffers.clone());
+            let result = app
+                .execute(Operation::Import, caller(), Some(bundle_input(&items)))
+                .await;
+            assert_eq!(result.is_ok(), outcome == "success", "{outcome}");
+            assert!(
+                matches!(deleted.take().unwrap_err(), crate::error::Error::Mesh(error)
+                if error.kind == Kind::Cancelled && error.local)
+            );
+            assert!(
+                pending
+                    .with(|payload| Ok(matches!(payload, Payload::Discarding)))
+                    .unwrap()
+            );
+            assert_eq!(rejected.take().unwrap().id, "b");
+            assert_eq!(unaffected.take().unwrap().id, "c");
+            let replica = Replica::open(&path).await.unwrap();
+            assert!(
+                replica
+                    .get("a", None)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .envelope
+                    .is_none()
+            );
+            drop(replica);
+            if outcome == "success" {
+                // Replaying an accepted tombstone must also fence stale registered copies.
+                let stale = buffers.original(original);
+                let reply = app
+                    .execute(Operation::Import, caller(), Some(bundle_input(&items)))
+                    .await
+                    .unwrap();
+                let crate::application::Value::Imported(counts) = reply.value else {
+                    panic!("import reply expected")
+                };
+                assert_eq!(counts.unchanged, 1);
+                assert!(stale.take().is_err());
+            }
+        }
+    }
+
     #[test]
     fn unfinished_tombstone_drain_is_cleanup_cancellation() {
         let buffers = Buffers::default();
