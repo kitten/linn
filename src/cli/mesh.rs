@@ -818,6 +818,10 @@ fn named_peer_text(
     show_named_id: bool,
 ) -> String {
     let Some(name) = crate::mesh::names::label(peer, names) else {
+        if style.0 && !show_named_id {
+            // Compact lines are transient progress, including the unnamed-ID fallback.
+            return format!("  {} ({peer})", sentence_case(reachability));
+        }
         return peer_text(style, peer, reachability, local);
     };
     if style.0 {
@@ -1609,5 +1613,51 @@ mod progress_tests {
             .unwrap();
         renderer.clear(Some(80), &mut output).unwrap();
         assert_eq!(output, b"status\n");
+    }
+}
+
+#[cfg(test)]
+mod checked_progress_color_tests {
+    use super::*;
+    use crate::mesh::{
+        names::Names,
+        status::{Probe, Reachability},
+    };
+    fn probe() -> Probe {
+        Probe {
+            peer: "a".repeat(64),
+            result: Reachability::Reachable,
+            names: Names::new(),
+        }
+    }
+    #[test]
+    fn fallback_progress_remains_uncolored() {
+        let text = checked_peer_text(super::super::presentation::Style(true), &probe());
+        assert!(
+            !text.contains('\x1b'),
+            "transient progress contains styling: {text:?}"
+        );
+    }
+    #[test]
+    fn width_truncation_cannot_leave_dim_styling_active() {
+        let peer = probe();
+        let text = checked_peer_text(super::super::presentation::Style(true), &peer);
+        let width = text.find(&peer.peer).unwrap() + 8 + 1;
+        let mut renderer = ProgressRenderer::new(true);
+        let mut painted = Vec::new();
+        renderer
+            .draw(
+                &text,
+                1,
+                std::time::Instant::now(),
+                Some(width),
+                &mut painted,
+            )
+            .unwrap();
+        let painted = String::from_utf8(painted).unwrap();
+        assert!(
+            !painted.contains("\x1b[2m") || painted.contains("\x1b[0m"),
+            "truncation left dim styling active: {painted:?}"
+        );
     }
 }

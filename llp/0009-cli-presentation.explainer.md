@@ -48,7 +48,10 @@ Values after a label, such as `Relay: connected`, remain lowercase.
 Successful outcome labels and reachable peer states use green; unknown and
 offline states use yellow; other peer failures use red. Peer IDs remain dim and
 neutral, and local-store labels use bold. Resolve diagnostic colors against stderr
-capability independently of stdout. Transient progress stays uncolored. Text always
+capability independently of stdout. Transient progress stays uncolored, including
+full-ID fallbacks for unnamed peers. Width truncation handles plain UTF-8 text,
+so shared status-row formatting must not introduce ANSI styling into progress.
+Text always
 carries the meaning independently of color. Avoid decorative symbols, guide
 rails, padded tables or banners that add content without helping a decision.
 
