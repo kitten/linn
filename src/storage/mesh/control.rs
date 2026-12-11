@@ -100,6 +100,43 @@ impl Replica {
         Ok(())
     }
 
+    pub async fn mesh_cache_names(
+        &self,
+        local: &str,
+        service: &str,
+        names: &crate::mesh::names::Names,
+    ) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let Some(identity) = self.mesh_identity().await? else {
+            return Ok(());
+        };
+        if endpoint(&identity.key) != local
+            || identity.service != service
+            || !identity.enabled
+            || identity.pending_leave
+            || identity.conflict
+            || names.len() > crate::mesh::membership::MAX_MEMBERS
+        {
+            return Ok(());
+        }
+        let Some(state) = self.mesh_membership(None).await? else {
+            return Ok(());
+        };
+        if !state.members.contains(local) {
+            return Ok(());
+        }
+        let tx = self.transaction(TransactionBehavior::Immediate).await?;
+        for (peer, name) in names {
+            if state.members.contains(peer) && crate::mesh::names::valid(name) {
+                tx.execute("INSERT INTO mesh_peer_names(endpoint,name) VALUES(?,?) ON CONFLICT(endpoint) DO UPDATE SET name=excluded.name WHERE name<>excluded.name", params![peer.as_str(), name.as_str()]).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub(crate) async fn mesh_known_event(&self, hash: &str) -> Result<bool> {
         let mut rows = self
             .db
@@ -699,6 +736,61 @@ mod tests {
             replica.mesh_accept(event).await.unwrap();
         }
         assert!(!replica.mesh_names().await.unwrap().contains_key(&local));
+    }
+
+    #[tokio::test]
+    async fn relay_name_batches_check_source_identity_and_current_membership() {
+        let (_root, replica) = replica().await;
+        for event in &vectors()[..3] {
+            replica.mesh_accept(event).await.unwrap();
+        }
+        let state = replica.mesh_membership(None).await.unwrap().unwrap();
+        replica.mesh_enable(&state.head).await.unwrap();
+        let local = endpoint(&SecretKey::from_bytes(&[1; 32]));
+        let peer = endpoint(&SecretKey::from_bytes(&[2; 32]));
+        let stranger = endpoint(&SecretKey::generate());
+        let names = crate::mesh::names::Names::from([
+            (peer.clone(), "offline@host".into()),
+            (stranger, "intruder@host".into()),
+            (local.clone(), "bad\nlabel".into()),
+        ]);
+        let service = "https://mesh.example.test";
+        replica
+            .mesh_cache_names(&peer, service, &names)
+            .await
+            .unwrap();
+        replica
+            .mesh_cache_names(&local, "https://other.example.test", &names)
+            .await
+            .unwrap();
+        assert!(replica.mesh_names().await.unwrap().is_empty());
+        replica
+            .mesh_cache_names(&local, service, &names)
+            .await
+            .unwrap();
+        assert_eq!(
+            replica.mesh_names().await.unwrap(),
+            crate::mesh::names::Names::from([(peer.clone(), "offline@host".into())])
+        );
+        replica.mesh_disable().await.unwrap();
+        let changed = crate::mesh::names::Names::from([(peer, "must-not-apply".into())]);
+        replica
+            .mesh_cache_names(&local, service, &changed)
+            .await
+            .unwrap();
+        assert_eq!(
+            replica.mesh_names().await.unwrap(),
+            crate::mesh::names::Names::from([(
+                endpoint(&SecretKey::from_bytes(&[2; 32])),
+                "offline@host".into()
+            )])
+        );
+        replica.mesh_reset_identity().await.unwrap();
+        replica
+            .mesh_cache_names(&local, service, &names)
+            .await
+            .unwrap();
+        assert!(replica.mesh_names().await.unwrap().is_empty());
     }
 
     #[tokio::test]

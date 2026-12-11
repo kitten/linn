@@ -11,6 +11,11 @@ pub enum Step {
         peer: String,
         name: String,
     },
+    CacheNames {
+        local: String,
+        service: String,
+        names: super::names::Names,
+    },
     CreateIdentity(String),
     Pin(String),
     Membership(Option<String>),
@@ -80,6 +85,8 @@ pub enum Value {
     Done,
 }
 pub trait ControlStore {
+    /// Optional metadata may be discarded by stores without a background cache lane.
+    fn cache_names(&self, _local: &str, _service: &str, _names: super::names::Names) {}
     fn step(&self, step: Step) -> impl std::future::Future<Output = Result<Value>> + Send;
 }
 
@@ -168,6 +175,18 @@ pub(crate) fn channel() -> (Handle, tokio::sync::mpsc::Receiver<Job>) {
     )
 }
 impl ControlStore for Handle {
+    fn cache_names(&self, local: &str, service: &str, names: super::names::Names) {
+        if names.is_empty() {
+            return;
+        }
+        let (message, _, delivery) = self.message(Step::CacheNames {
+            local: local.into(),
+            service: service.into(),
+            names,
+        });
+        drop(delivery);
+        let _ = self.sender.try_send(message);
+    }
     async fn step(&self, step: Step) -> Result<Value> {
         let (result, delivery) = self.lease(step).await?;
         drop(delivery);

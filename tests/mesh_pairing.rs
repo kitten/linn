@@ -1245,3 +1245,71 @@ fn completed_jobs_leave_no_status_and_consecutive_syncs_have_fresh_run_ids() {
     assert_eq!(second["received"], 0);
     assert!(a.ok(&["sync:status", "--json"], None)["reachability"].is_null());
 }
+
+#[test]
+#[ignore = "requires an explicitly configured Worker"]
+fn offline_founder_name_is_learned_without_sync() {
+    use linn::mesh::client::ControlClient;
+    use linn::storage::sync::Replica;
+    use std::time::{Duration, Instant};
+
+    let service = std::env::var("LINN_RELAY_TEST_URL").unwrap();
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let invitation = a.ok(
+        &[
+            "sync:pair",
+            "-y",
+            "--service",
+            service.trim_end_matches('/'),
+            "--json",
+        ],
+        None,
+    );
+    // Observe publication without supplying a name ourselves; the daemon must publish it.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (founder, published) = rt.block_on(async {
+        let replica = Replica::open_private_mesh(&a.store).await.unwrap();
+        let identity = replica.mesh_identity().await.unwrap().unwrap();
+        let founder = identity.key.public().to_string();
+        let client = ControlClient::new(&identity.service).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let page = client
+                .history_with_names(&identity.key, None, identity.head.as_deref(), None)
+                .await
+                .unwrap();
+            if let Some(name) = page.names.get(&founder) {
+                break (founder, name.clone());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "founder did not publish its generated name"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    a.ok(&["daemon:stop", "--json"], None);
+    b.ok(
+        &["sync:pair", "-y", "--join", "-", "--no-sync", "--json"],
+        Some(invitation["token"].as_str().unwrap()),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = b.ok(&["sync:status", "--json"], None);
+        if status["names"][&founder] == published {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "joining daemon did not cache the offline founder's name: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(a.ok(&["daemon:status", "--json"], None)["running"], false);
+    b.ok(&["daemon:stop", "--json"], None);
+    assert_eq!(
+        b.ok(&["sync:status", "--json"], None)["names"][&founder],
+        published
+    );
+}

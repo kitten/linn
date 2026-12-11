@@ -28,6 +28,24 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Stri
     })
 }
 
+pub(crate) fn deserialize_map<'de, D: Deserializer<'de>>(d: D) -> Result<Names, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let Some(values) = value
+        .as_object()
+        .filter(|values| values.len() <= super::membership::MAX_MEMBERS)
+    else {
+        return Ok(Names::new());
+    };
+    Ok(values
+        .iter()
+        .filter_map(|(id, value)| {
+            let name = value.as_str()?;
+            (super::membership::unhex::<32>(id).is_ok() && valid(name))
+                .then(|| (id.clone(), name.to_owned()))
+        })
+        .collect())
+}
+
 pub(crate) fn local() -> Option<String> {
     // Use the effective account, including under sudo and headless daemons.
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();

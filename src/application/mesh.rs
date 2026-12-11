@@ -61,6 +61,14 @@ impl Application {
                 replica.mesh_cache_name(&peer, &name).await?;
                 MeshValue::Done
             }
+            Step::CacheNames {
+                local,
+                service,
+                names,
+            } => {
+                replica.mesh_cache_names(&local, &service, &names).await?;
+                MeshValue::Done
+            }
             Step::Identity => MeshValue::Identity(if replica.mesh_enrolled().await? {
                 replica.mesh_identity().await?
             } else {

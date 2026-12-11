@@ -86,7 +86,15 @@ struct Owner {
     allowed: bool,
     peer: Option<Arc<Peer>>,
     listener: Option<JoinHandle<()>>,
+    metadata: Option<JoinHandle<()>>,
     view: Arc<Mutex<View>>,
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if let Some(task) = &self.metadata {
+            task.abort();
+        }
+    }
 }
 impl Driver {
     pub(super) fn start(
@@ -119,6 +127,7 @@ impl Driver {
                 allowed: startup,
                 peer: None,
                 listener: None,
+                metadata: None,
                 view,
             };
             if startup {
@@ -198,6 +207,15 @@ impl Driver {
         }
     }
 
+    pub(super) fn local_name(&self) -> Option<String> {
+        self.view
+            .lock()
+            .unwrap()
+            .peer
+            .as_ref()
+            .and_then(|peer| peer.local_name().map(|(_, name)| name.to_owned()))
+    }
+
     pub(super) fn status(&self) -> Transport {
         let view = self.view.lock().unwrap();
         if let Some(peer) = &view.peer {
@@ -255,6 +273,10 @@ impl Owner {
     }
 
     async fn close(&mut self) -> Result<()> {
+        if let Some(metadata) = self.metadata.take() {
+            metadata.abort();
+            let _ = metadata.await;
+        }
         if let Some(peer) = &self.peer {
             let result = peer.shutdown().await;
             if let Some(listener) = self.listener.take() {
@@ -309,11 +331,62 @@ impl Owner {
             return Ok(Some(peer.clone()));
         }
         self.close().await?;
+        let key = identity.key.clone();
+        let service = identity.service.clone();
         let peer = Peer::bind(self.store.clone(), identity, state).await?;
+        let name = peer.local_name().map(|(_, name)| name.to_owned());
+        self.metadata = Some(tokio::spawn(refresh_names(
+            self.store.clone(),
+            key,
+            service,
+            name,
+        )));
         self.listener = Some(tokio::spawn(peer.clone().listen()));
         self.peer = Some(peer.clone());
         self.view.lock().unwrap().peer = Some(peer.clone());
         Ok(Some(peer))
+    }
+}
+
+// @ref LLP 0008#peer-names
+async fn refresh_names(
+    store: store::Handle,
+    key: iroh::SecretKey,
+    service: String,
+    name: Option<String>,
+) {
+    let Ok(client) = crate::mesh::client::ControlClient::for_sync(&service) else {
+        return;
+    };
+    let mut delay = std::time::Duration::from_secs(1);
+    loop {
+        let Ok(Some(state)) = store::membership(&store, None).await else {
+            return;
+        };
+        match client
+            .history_with_names(&key, None, Some(&state.head), name.as_deref())
+            .await
+        {
+            Ok(page) => {
+                // This startup side channel consumes metadata only, never membership or records.
+                if page.names.is_empty() {
+                    return;
+                }
+                let _ = store
+                    .step(Step::CacheNames {
+                        local: key.public().to_string(),
+                        service,
+                        names: page.names,
+                    })
+                    .await;
+                return;
+            }
+            Err(crate::mesh::client::ControlError::Unavailable) => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(60));
+            }
+            Err(_) => return,
+        }
     }
 }
 
@@ -387,6 +460,7 @@ mod tests {
                 allowed: true,
                 peer: None,
                 listener: None,
+                metadata: None,
                 view: Arc::new(Mutex::new(View::default())),
             };
             let result = owner.reload(false).await;
@@ -402,5 +476,76 @@ mod tests {
             drop(owner);
             assert_eq!(worker.await.unwrap(), ["identity", "membership"]);
         }
+    }
+    #[tokio::test]
+    async fn startup_names_retry_unavailability_without_replaying_membership() {
+        use crate::mesh::client::tests::{page, server};
+        let key = iroh::SecretKey::generate();
+        let remote = iroh::SecretKey::generate().public().to_string();
+        let mut response = page(2);
+        response["names"] = serde_json::json!({remote.clone(): "offline@host"});
+        let (service, served) = server(vec![(503, serde_json::json!({})), (200, response)]).await;
+        let state = Membership {
+            head: "a".repeat(64),
+            service: service.clone(),
+            receipt_key: "0".repeat(64),
+            roots: BTreeSet::new(),
+            members: BTreeSet::from([key.public().to_string(), remote.clone()]),
+            revoked: BTreeSet::new(),
+            invitations: BTreeMap::new(),
+        };
+        let (store, mut requests) = store::channel();
+        let local = key.public().to_string();
+        let expected_service = service.clone();
+        let dispatcher = tokio::spawn(async move {
+            while let Some(job) = requests.recv().await {
+                let value = match job.step {
+                    Step::Membership(None) => Value::Membership(Some(state.clone())),
+                    Step::CacheNames {
+                        local: source,
+                        service,
+                        names,
+                    } => {
+                        assert_eq!(source, local);
+                        assert_eq!(service, expected_service);
+                        assert_eq!(names[&remote], "offline@host");
+                        let _ = job.reply.send(Ok(Value::Done));
+                        return;
+                    }
+                    _ => {
+                        panic!("startup name exchange must not change membership or access records")
+                    }
+                };
+                let _ = job.reply.send(Ok(value));
+            }
+            panic!("startup exchange did not cache names");
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            refresh_names(store, key, service, Some("agent@host".into())),
+        )
+        .await
+        .unwrap();
+        dispatcher.await.unwrap();
+        let requests = served.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.path == "/v2/history"));
+    }
+
+    #[tokio::test]
+    async fn closing_transport_cancels_optional_metadata_work() {
+        let (store, _requests) = store::channel();
+        let task = tokio::spawn(std::future::pending::<()>());
+        let abort = task.abort_handle();
+        let mut owner = Owner {
+            store,
+            allowed: true,
+            peer: None,
+            listener: None,
+            metadata: Some(task),
+            view: Arc::default(),
+        };
+        owner.close().await.unwrap();
+        assert!(abort.is_finished());
     }
 }

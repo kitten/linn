@@ -342,38 +342,59 @@ pub async fn refresh(
     reader: &SecretKey,
     invitation: Option<&str>,
 ) -> Result<Membership> {
-    tokio::time::timeout(
+    refresh_with_name(store, client, reader, invitation, None).await
+}
+
+pub(crate) async fn refresh_with_name(
+    store: &impl ControlStore,
+    client: &ControlClient,
+    reader: &SecretKey,
+    invitation: Option<&str>,
+    name: Option<&str>,
+) -> Result<Membership> {
+    let (state, names) = tokio::time::timeout(
         std::time::Duration::from_secs(300),
-        refresh_inner(store, client, reader, invitation),
+        refresh_inner(store, client, reader, invitation, name),
     )
     .await
-    .map_err(|_| ControlError::Unavailable)?
+    .map_err(|_| ControlError::Unavailable)??;
+    if invitation.is_none() {
+        store.cache_names(&endpoint(reader), &state.service, names);
+    }
+    Ok(state)
 }
 async fn refresh_inner(
     store: &impl ControlStore,
     client: &ControlClient,
     reader: &SecretKey,
     invitation: Option<&str>,
-) -> Result<Membership> {
+    name: Option<&str>,
+) -> Result<(Membership, super::names::Names)> {
     require_identity(store).await?;
     let known = store::membership(store, None).await?;
+    let mut names = super::names::Names::new();
     let mut staging = None;
     let mut cursor = None;
     let mut target = None;
+    let mut legacy = invitation.is_some();
     loop {
-        let page = client
-            .history(
-                reader,
-                invitation,
-                cursor.as_deref(),
-                known.as_ref().map(|state| state.head.as_str()),
-            )
-            .await?;
+        let known_head = known.as_ref().map(|state| state.head.as_str());
+        let page = if legacy {
+            client
+                .history(reader, invitation, cursor.as_deref(), known_head)
+                .await?
+        } else {
+            client
+                .history_with_names(reader, cursor.as_deref(), known_head, name)
+                .await?
+        };
+        legacy = page.version == 1;
+        names.extend(page.names);
         if target.is_none() {
             if let Some(known) = &known
                 && known.head == page.head
             {
-                return Ok(known.clone());
+                return Ok((known.clone(), names));
             }
             if invitation.is_none() {
                 staging = Some(super::proof::Staging::new(store).await?);
@@ -392,20 +413,22 @@ async fn refresh_inner(
                 if let Some(staging) = staging {
                     staging.finish()?;
                 }
-                return store::membership(store, Some(head))
+                let state = store::membership(store, Some(head))
                     .await?
-                    .ok_or_else(|| Error::Invalid("missing verified membership head".into()));
+                    .ok_or_else(|| Error::Invalid("missing verified membership head".into()))?;
+                return Ok((state, names));
             }
         }
         if !page.more {
             if let Some(staging) = staging {
                 staging.finish()?;
             }
-            return store::membership(store, Some(target.clone()))
+            let state = store::membership(store, Some(target.clone()))
                 .await?
                 .ok_or_else(|| {
                     Error::Invalid("mesh history is incomplete; no records were exchanged".into())
-                });
+                })?;
+            return Ok((state, names));
         }
         cursor = page.after;
     }
@@ -840,5 +863,62 @@ mod validation_tests {
             .is_err()
         );
         assert!(pair(None, false).validate().is_ok());
+    }
+    #[tokio::test]
+    async fn legacy_history_pagination_does_not_probe_v2_for_every_page() {
+        use super::super::client::tests::{page, server};
+        let key = SecretKey::generate();
+        let mut first = page(1);
+        first["more"] = serde_json::json!(true);
+        first["after"] = serde_json::json!("0000000000000001");
+        let (service, served) = server(vec![
+            (404, serde_json::json!({})),
+            (200, first),
+            (200, page(1)),
+        ])
+        .await;
+        let client = ControlClient::new(&service).unwrap();
+        let state = Membership {
+            head: "b".repeat(64),
+            service: service.clone(),
+            receipt_key: "0".repeat(64),
+            roots: Default::default(),
+            members: std::collections::BTreeSet::from([endpoint(&key)]),
+            revoked: Default::default(),
+            invitations: Default::default(),
+        };
+        let (store, mut requests) = store::channel();
+        let reader = key.clone();
+        let dispatcher = tokio::spawn(async move {
+            while let Some(job) = requests.recv().await {
+                let value = match job.step {
+                    Step::Identity => Value::Identity(Some(Identity {
+                        key: key.clone(),
+                        service: service.clone(),
+                        receipt_key: Some(state.receipt_key.clone()),
+                        head: Some(state.head.clone()),
+                        enabled: true,
+                        pending_leave: false,
+                        conflict: false,
+                    })),
+                    Step::Membership(None) => Value::Membership(Some(state.clone())),
+                    Step::Membership(Some(_)) => Value::Membership(None),
+                    _ => panic!("empty remote history must never change local membership"),
+                };
+                let _ = job.reply.send(Ok(value));
+            }
+        });
+        // Both pages are fetched, but an unproven head still cannot become membership.
+        assert!(refresh(&store, &client, &reader, None).await.is_err());
+        let requests = served.await.unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| request.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/v2/history", "/v1/history", "/v1/history"]
+        );
+        drop(store);
+        dispatcher.await.unwrap();
     }
 }

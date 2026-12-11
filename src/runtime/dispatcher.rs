@@ -124,7 +124,7 @@ pub(super) async fn run(
                 }
             }
             Some(job) = mesh_steps.recv() => {
-                if job.reply.is_closed() && !matches!(job.step, crate::mesh::store::Step::ApplyGroup { .. } | crate::mesh::store::Step::Finish(None) | crate::mesh::store::Step::CacheName { .. }) { continue; }
+                if job.reply.is_closed() && !matches!(job.step, crate::mesh::store::Step::ApplyGroup { .. } | crate::mesh::store::Step::Finish(None) | crate::mesh::store::Step::CacheName { .. } | crate::mesh::store::Step::CacheNames { .. }) { continue; }
                 let changed = matches!(job.step, crate::mesh::store::Step::CreateIdentity(_) | crate::mesh::store::Step::Accept(_) | crate::mesh::store::Step::Enable(_) | crate::mesh::store::Step::Leave | crate::mesh::store::Step::Disable | crate::mesh::store::Step::Reset);
                 let result = dispatcher.mesh_step(job.step).await;
                 job.reply.deliver(result, job.delivered, &read_barrier).await;

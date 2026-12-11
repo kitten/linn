@@ -379,7 +379,8 @@ async fn synchronize(
         };
         let client = crate::mesh::client::ControlClient::for_sync(&identity.service)?;
         let refresh = async {
-            let result = crate::mesh::pairing::refresh(store, &client, &identity.key, None).await;
+            let name = transport.local_name();
+            let result = crate::mesh::pairing::refresh_with_name(store, &client, &identity.key, None, name.as_deref()).await;
             (tokio::time::Instant::now(), result)
         };
         tokio::pin!(preparation, refresh);
@@ -672,6 +673,7 @@ mod tests {
             }).await.expect("denial must promptly close the speculative connection");
         });
         let server = tokio::spawn(async move {
+            let mut accepted = Some(accepted);
             loop {
                 let (mut socket, _) = http.accept().await.unwrap();
                 let mut bytes = Vec::new();
@@ -692,17 +694,19 @@ mod tests {
                             })
                             .unwrap_or(0);
                         if bytes.len() >= end + 4 + length {
-                            break headers.starts_with("POST /v1/history ");
+                            break headers.starts_with("POST /v2/history ");
                         }
                     }
                 };
                 if history {
-                    tokio::time::timeout(Duration::from_secs(4), accepted)
-                        .await
-                        .unwrap()
-                        .unwrap();
+                    if let Some(accepted) = accepted.take() {
+                        tokio::time::timeout(Duration::from_secs(4), accepted)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    }
                     socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
-                    return;
+                    continue;
                 }
                 socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
             }
@@ -717,7 +721,7 @@ mod tests {
         ));
         assert!(driver.status().jobs.is_empty());
         target_task.await.unwrap();
-        server.await.unwrap();
+        server.abort();
         driver.quit().await.unwrap();
         running.await.unwrap().unwrap();
         advertisement.stop();
