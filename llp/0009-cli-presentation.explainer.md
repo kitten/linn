@@ -88,7 +88,15 @@ successful closure and labels the returned ID as the close record, not the
 target record. Plain close output remains the bare new envelope ID. An empty
 list says `No matching records.` so filters do not imply the store is empty.
 
-JSON values and raw export bytes remain unchanged. Invitation tokens remain
+Peer display names follow LLP 0008's peer-name contract. Use one shared lookup and
+formatter across status, checked-peer progress and sync diagnostics. Display
+`agent@macbook (A3F9)` only when names collide; keep full endpoint IDs available
+and copyable. Unknown or unusable names fall back to IDs. Plain status retains its
+ID-first format with the name alongside it. Optional `names` maps add metadata to
+JSON without changing identity fields. Checked reachability denotes authenticated
+membership at check time, not proof of successful synchronization.
+
+Raw export bytes remain unchanged. Invitation tokens remain
 unstyled, with a heading only in human presentation. Safety notices and essential
 diagnostics remain visible in every mode. Do not interpret original content's
 control characters as newly generated decoration or claim that plain mode

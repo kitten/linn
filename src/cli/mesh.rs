@@ -260,10 +260,14 @@ impl ProgressRenderer {
                     format!(
                         "{} ({})",
                         sentence_case(&probe.result.to_string()),
-                        probe.peer
+                        crate::mesh::names::reference(&probe.peer, &probe.names)
                     )
                 } else {
-                    format!("{}: {}", probe.peer, probe.result)
+                    format!(
+                        "{}: {}",
+                        crate::mesh::names::reference(&probe.peer, &probe.names),
+                        probe.result
+                    )
                 },
             ),
         };
@@ -526,6 +530,8 @@ fn human_summary(report: &crate::mesh::jobs::Report) -> String {
     }
     if let Some(state) = &report.traversal {
         for (source, target) in &state.no_known_direct_routes {
+            let source = crate::mesh::names::reference(source, &report.names);
+            let target = crate::mesh::names::reference(target, &report.names);
             text.push_str(&format!(
                 "\nNo known direct connection between peers (from {source} to {target})"
             ));
@@ -572,6 +578,8 @@ fn summary(report: &crate::mesh::jobs::Report) -> String {
     }
     if let Some(state) = &report.traversal {
         for (source, target) in &state.no_known_direct_routes {
+            let source = crate::mesh::names::reference(source, &report.names);
+            let target = crate::mesh::names::reference(target, &report.names);
             text.push_str(&format!(
                 "\nPeer {source}: no known direct route to peer {target}."
             ));
@@ -625,6 +633,7 @@ fn render_report(report: &crate::mesh::jobs::Report) {
             if (!collected || !distributed)
                 && (!style.0 || !report.failures.iter().any(|f| &f.peer == peer))
             {
+                let peer = crate::mesh::names::reference(peer, &report.names);
                 if style.0 {
                     eprintln!(
                         "Sync unfinished: receiving {}; sharing {} ({peer})",
@@ -655,13 +664,18 @@ fn render_report(report: &crate::mesh::jobs::Report) {
         for failure in &report.failures {
             if style.0 {
                 let err = super::presentation::current().err;
-                eprintln!("{}", styled_failure(err, failure));
+                let text = styled_failure(err, failure);
+                if let Some(name) = crate::mesh::names::label(&failure.peer, &report.names) {
+                    eprintln!("{name}: {text}");
+                } else {
+                    eprintln!("{text}");
+                }
                 continue;
             }
             let kind = serde_json::to_value(failure.kind).expect("failure kind serializes");
             eprintln!(
                 "Peer ID {} — {} [{}]: {}",
-                failure.peer,
+                crate::mesh::names::reference(&failure.peer, &report.names),
                 phase_name(failure.phase),
                 kind.as_str().unwrap(),
                 failure.message
@@ -807,6 +821,31 @@ fn peer_text(
     }
 }
 
+fn named_peer_text(
+    style: super::presentation::Style,
+    peer: &str,
+    reachability: &str,
+    local: bool,
+    names: &crate::mesh::names::Names,
+) -> String {
+    let Some(name) = crate::mesh::names::label(peer, names) else {
+        return peer_text(style, peer, reachability, local);
+    };
+    if style.0 {
+        let state = if local {
+            style.title("This store").into_owned()
+        } else {
+            sentence_case(reachability)
+        };
+        format!("  {name}: {state} ({})", style.quiet(peer))
+    } else {
+        format!(
+            "  {peer}: {name}; {}",
+            if local { "this store" } else { reachability }
+        )
+    }
+}
+
 pub(super) fn render(output: Output, json: bool) -> Result<()> {
     if let Output::Changed {
         initial_sync_error: Some(error),
@@ -878,9 +917,15 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 println!(
                     "{}",
                     if style.0 {
-                        format!("This store ({})", style.quiet(&endpoint))
+                        format!(
+                            "This store: {}",
+                            style.quiet(&crate::mesh::names::reference(&endpoint, &status.names))
+                        )
                     } else {
-                        format!("This store's peer ID: {endpoint}")
+                        format!(
+                            "This store's peer ID: {}",
+                            crate::mesh::names::reference(&endpoint, &status.names)
+                        )
                     }
                 );
                 if let Some(service) = status.service {
@@ -958,7 +1003,13 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     };
                     println!(
                         "{}",
-                        peer_text(style, &member, &reachability, member == endpoint)
+                        named_peer_text(
+                            style,
+                            &member,
+                            &reachability,
+                            member == endpoint,
+                            &status.names
+                        )
                     );
                 }
                 if status.reachability.is_none() {
@@ -1020,9 +1071,15 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 println!(
                     "{}",
                     if style.0 {
-                        format!("This store ({})", style.quiet(&endpoint))
+                        format!(
+                            "This store: {}",
+                            style.quiet(&crate::mesh::names::reference(&endpoint, &status.names))
+                        )
                     } else {
-                        format!("This store's peer ID: {endpoint}")
+                        format!(
+                            "This store's peer ID: {}",
+                            crate::mesh::names::reference(&endpoint, &status.names)
+                        )
                     }
                 );
             }
@@ -1041,6 +1098,49 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn named_peers_keep_full_ids_and_plain_id_first_layout() {
+        let a = format!("a3f9{}", "0".repeat(60));
+        let b = format!("b123{}", "0".repeat(60));
+        let names = crate::mesh::names::Names::from([
+            (a.clone(), "agent@macbook".into()),
+            (b, "agent@macbook".into()),
+        ]);
+        let human = named_peer_text(
+            super::super::presentation::Style(true),
+            &a,
+            "reachable",
+            false,
+            &names,
+        );
+        assert!(human.contains("agent@macbook (A3F9)"));
+        assert!(human.contains(&a));
+        let plain = named_peer_text(
+            super::super::presentation::Style(false),
+            &a,
+            "reachable",
+            false,
+            &names,
+        );
+        assert!(plain.starts_with(&format!("  {a}:")));
+        assert!(plain.contains("agent@macbook (A3F9)"));
+        assert_eq!(
+            named_peer_text(
+                super::super::presentation::Style(false),
+                &a,
+                "reachable",
+                false,
+                &Default::default()
+            ),
+            peer_text(
+                super::super::presentation::Style(false),
+                &a,
+                "reachable",
+                false
+            )
+        );
+    }
+
     use super::*;
     use crate::mesh::{
         jobs::{Phase, Report},
