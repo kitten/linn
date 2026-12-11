@@ -49,8 +49,9 @@ Successful outcome labels and reachable peer states use green; unknown and
 offline states use yellow; other peer failures use red. Peer IDs remain dim and
 neutral, and local-store labels use bold. Resolve diagnostic colors against stderr
 capability independently of stdout. Transient progress stays uncolored, including
-full-ID fallbacks for unnamed peers. Width truncation handles plain UTF-8 text,
-so shared status-row formatting must not introduce ANSI styling into progress.
+full-ID fallbacks for unnamed peers. Width truncation measures uncolored text in
+display columns and preserves complete grapheme clusters, so shared status-row
+formatting must not introduce ANSI styling into progress.
 Text always
 carries the meaning independently of color. Avoid decorative symbols, guide
 rails, padded tables or banners that add content without helping a decision.
@@ -150,9 +151,11 @@ add or rebuild operations. Plain, JSON and unknown-width output remains deduplic
 line-based stderr text, with no generated cursor controls.
 
 For human presentation with known native width, own at most one physical row.
-Generated phase/count messages use ASCII with a one-column Braille spinner; fit
-within width minus one column and truncate only at UTF-8 character boundaries to
-avoid wrapping or splitting a frame. Clear the row with carriage return and erase-line before a redraw,
+Generated phase/count messages use ASCII with a one-column Braille spinner; peer
+names can contain Unicode. Fit within width minus one display column using
+Unicode display widths, clipping only at extended grapheme-cluster boundaries.
+Combining sequences and emoji clusters remain whole, and wide characters consume
+their display columns rather than a single character slot. Clear the row with carriage return and erase-line before a redraw,
 and flush writes and clears. Deduplicate identical messages, but inspect resize
 before deduplication. On an observed width change, stop erasing and fall back to
 line output because reflow can move the old status across rows.

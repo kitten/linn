@@ -22,6 +22,8 @@ regex = "1.12.2"
 tokenizers = { version = "0.21.4", default-features = false, features = ["fancy-regex"] }
 unicode-normalization = "0.1"
 unicode-general-category = "1"
+unicode-segmentation = "1.13.3"
+unicode-width = { version = "0.2.2", default-features = false }
 toml = "0.9"
 base64 = "0.22"
 time = { version = "0.3", features = ["formatting", "parsing"] }

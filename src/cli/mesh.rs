@@ -4,6 +4,8 @@ use crate::{
 };
 use clap::Args;
 use std::io::{IsTerminal, Read, Write};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 // Prompt input echo may go to a different terminal than stderr, or be disabled.
 // End the prompt even on early errors before the caller prints a diagnostic.
@@ -356,13 +358,7 @@ impl ProgressRenderer {
             {
                 return Ok(());
             }
-            // The Braille frame occupies one column, like each ASCII message character.
-            // Reserve the final column and slice only at UTF-8 boundaries.
-            let end = line
-                .char_indices()
-                .nth(columns - 1)
-                .map_or(line.len(), |(i, _)| i);
-            let visible = &line[..end];
+            let visible = progress_prefix(line, columns - 1);
             write!(out, "\r\x1b[2K{visible}")?;
             self.active = true;
             self.columns = Some(columns);
@@ -784,6 +780,19 @@ fn transport_text(
     } else {
         format!("Local transport: {ready}; relay {relay}; local discovery {discovery}.")
     }
+}
+
+// @ref LLP 0009#transient-progress
+fn progress_prefix(line: &str, budget: usize) -> &str {
+    let mut used = 0;
+    for (offset, grapheme) in line.grapheme_indices(true) {
+        let width = UnicodeWidthStr::width(grapheme);
+        if width > budget - used {
+            return &line[..offset];
+        }
+        used += width;
+    }
+    line
 }
 
 fn peer_text(
@@ -1658,6 +1667,57 @@ mod checked_progress_color_tests {
         assert!(
             !painted.contains("\x1b[2m") || painted.contains("\x1b[0m"),
             "truncation left dim styling active: {painted:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod progress_width_tests {
+    use super::*;
+
+    #[test]
+    fn clipping_preserves_complete_graphemes_at_column_boundaries() {
+        assert_eq!(progress_prefix("abcd", 3), "abc");
+        assert_eq!(progress_prefix("界a", 1), "");
+        assert_eq!(progress_prefix("界a", 2), "界");
+        assert_eq!(progress_prefix("e\u{301}x", 1), "e\u{301}");
+        assert_eq!(progress_prefix("👩🏽x", 1), "");
+        assert_eq!(progress_prefix("👩🏽x", 2), "👩🏽");
+        assert_eq!(progress_prefix("⠋ 界a", 4), "⠋ 界");
+        assert_eq!(progress_prefix("x", 0), "");
+    }
+
+    #[test]
+    fn wide_peer_name_fits_the_terminal_cell_budget() {
+        let id = "a".repeat(64);
+        let name = format!("{}@host", "界".repeat(12));
+        assert!(crate::mesh::names::valid(&name));
+        let probe = crate::mesh::status::Probe {
+            peer: id.clone(),
+            result: crate::mesh::status::Reachability::Reachable,
+            names: crate::mesh::names::Names::from([(id, name)]),
+        };
+        let line = checked_peer_text(super::super::presentation::Style(true), &probe);
+        let mut renderer = ProgressRenderer::new(true);
+        let mut output = Vec::new();
+        let columns = 20;
+        renderer
+            .draw(
+                &line,
+                1,
+                std::time::Instant::now(),
+                Some(columns),
+                &mut output,
+            )
+            .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let visible = output.strip_prefix("\r\x1b[2K").unwrap();
+        // U+754C is East Asian Wide; every other character here occupies one column.
+        let cells: usize = visible.chars().map(|c| if c == '界' { 2 } else { 1 }).sum();
+        assert!(
+            cells < columns,
+            "{cells} display cells exceeded {}-cell budget: {visible:?}",
+            columns - 1
         );
     }
 }
