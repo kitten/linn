@@ -156,7 +156,7 @@ impl Application {
                 if let Some(buffers) = &buffers {
                     for item in &originals[..prefix.decisions.len()] {
                         if item.envelope.is_none() {
-                            buffers.forget(&item.id);
+                            buffers.forget_committed(&item.id);
                         }
                     }
                 }

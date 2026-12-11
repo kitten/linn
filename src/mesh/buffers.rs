@@ -26,6 +26,7 @@ enum Invalidation {
 }
 pub(super) enum Payload {
     Receiving(Vec<u8>),
+    Discarding,
     Item(Item),
     Encoded(Vec<u8>),
     Missing,
@@ -90,6 +91,12 @@ impl Buffers {
         Body(cell)
     }
     pub(crate) fn forget(&self, id: &str) {
+        self.invalidate(id, false);
+    }
+    pub(crate) fn forget_committed(&self, id: &str) {
+        self.invalidate(id, true);
+    }
+    fn invalidate(&self, id: &str, committed: bool) {
         let mut state = self.0.lock().unwrap();
         state.epoch += 1;
         state.cells.retain(|weak| {
@@ -98,12 +105,29 @@ impl Buffers {
             };
             let mut contents = cell.contents.lock().unwrap();
             if cell.entry.id == id {
+                if cell.entry.hash.is_none() {
+                    match &*contents {
+                        Payload::Receiving(_) if committed => {
+                            // Erase unvalidated bytes; the reader drains the obsolete frame.
+                            *contents = Payload::Discarding;
+                            return true;
+                        }
+                        Payload::Discarding | Payload::Missing | Payload::Empty => return true,
+                        Payload::Item(item) if is_tombstone(item) => return true,
+                        // Only validated tombstones are encoded with a hashless entry.
+                        Payload::Encoded(_) => return true,
+                        _ => {}
+                    }
+                }
                 *contents = Payload::Empty;
                 cell.erased.send_replace(Some(Invalidation::Forgotten));
             }
             true
         });
     }
+}
+pub(super) fn is_tombstone(item: &Item) -> bool {
+    item.envelope.is_none() && item.envelope_hash.is_none() && item.body_hash.is_none()
 }
 impl Body {
     pub(crate) fn downgrade(&self) -> WeakBody {
@@ -173,6 +197,74 @@ mod tests {
             body_hash: None,
         }
     }
+    #[tokio::test]
+    async fn replicated_forget_preserves_concurrent_tombstone_transfers() {
+        let buffers = Buffers::default();
+        let entry = Entry {
+            id: "a".into(),
+            hash: None,
+        };
+        let receiving = buffers.receive(buffers.epoch(), entry).unwrap();
+        receiving
+            .with(|payload| {
+                *payload = Payload::Receiving(b"unvalidated response".to_vec());
+                Ok(())
+            })
+            .unwrap();
+        let tombstone = Item {
+            id: "a".into(),
+            envelope: None,
+            envelope_hash: None,
+            body_hash: None,
+        };
+        let decoded = buffers.original(tombstone.clone());
+        let encoded = buffers.original(tombstone);
+        encoded
+            .with(|payload| {
+                *payload = Payload::Encoded(b"tombstone".to_vec());
+                Ok(())
+            })
+            .unwrap();
+        let original = buffers.original(item("a"));
+
+        // A parallel Apply has committed this record's tombstone.
+        buffers.forget_committed("a");
+
+        assert!(original.take().is_err());
+        assert!(
+            receiving
+                .with(|payload| Ok(matches!(payload, Payload::Discarding)))
+                .unwrap()
+        );
+        assert!(decoded.take().unwrap().envelope.is_none());
+        assert!(encoded.with(|_| Ok(())).is_ok());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), receiving.erased())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn local_forget_cannot_resolve_an_uncommitted_tombstone_response() {
+        let buffers = Buffers::default();
+        let body = buffers
+            .receive(
+                buffers.epoch(),
+                Entry {
+                    id: "a".into(),
+                    hash: None,
+                },
+            )
+            .unwrap();
+        buffers.forget("a");
+        body.erased().await;
+        assert!(
+            matches!(body.take().unwrap_err(), crate::error::Error::Mesh(error)
+            if error.local && error.kind == Kind::Cancelled)
+        );
+    }
+
     #[tokio::test]
     async fn forget_drops_known_and_undecoded_bytes_and_fences_late_allocations() {
         let buffers = Buffers::default();

@@ -1264,8 +1264,12 @@ outbound chunks for that record so a delayed response cannot repopulate a
 forgotten buffer or resurrect it at Apply. Keep tombstone metadata as required.
 For received tombstones, invalidate registered buffers for the committed prefix
 before replying to Apply. A rejected suffix or failed commit does not invalidate
-other transfers.
-Source-operation cancellation uses a distinct
+other transfers. Preserve verified tombstone buffers when the same tombstone
+is committed by another transfer. An advertised hashless entry alone does not
+verify incoming bytes: erase its unvalidated response bytes, drain the remaining
+bounded frame without retaining its contents, then resolve it to the already
+committed local tombstone. Check tombstone shape before retaining decoded items
+or encoding outgoing tombstones. Source-operation cancellation uses a distinct
 invalidation reason from forget and remains a cancellation, not an authentication
 failure or a claim that a local forget occurred.
 Apply authoritative tombstone checks even after complete reception. Peer-local

@@ -411,6 +411,99 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires native loopback UDP"]
+    async fn committed_tombstone_erases_partial_response_and_drains_before_next_frame() {
+        use crate::{
+            mesh::buffers::{Buffers, Payload},
+            storage::sync::{Entry, InventoryEntry},
+        };
+        let (a, b, client, server) = connection().await;
+        let item = Item {
+            id: "deleted".into(),
+            envelope: None,
+            envelope_hash: None,
+            body_hash: None,
+        };
+        let bytes =
+            serde_json::to_vec(&Frame::Response(Response::Item { item: Some(item) })).unwrap();
+        let expected = InventoryEntry {
+            entry: Entry {
+                id: "deleted".into(),
+                hash: None,
+            },
+            frame_bytes: (bytes.len() + 4) as u64,
+            envelope_bytes: 0,
+        };
+        let buffers = Arc::new(Buffers::default());
+        let body = buffers
+            .receive(buffers.epoch(), expected.entry.clone())
+            .unwrap();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let source_release = release.clone();
+        let source_server = server.clone();
+        let source = tokio::spawn(async move {
+            let (mut send, _) = source_server.open_bi().await.unwrap();
+            send.write_all(&(bytes.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            let split = bytes.len() / 2;
+            send.write_all(&bytes[..split]).await.unwrap();
+            source_release.notified().await;
+            send.write_all(&bytes[split..]).await.unwrap();
+            wire_done(&mut send).await;
+        });
+        let (_, mut recv) = client.accept_bi().await.unwrap();
+        let received = body.clone();
+        let reader = tokio::spawn(async move {
+            assert!(matches!(
+                receive_body(&mut recv, received, &expected, &Progress::default(), false)
+                    .await
+                    .unwrap(),
+                BodyResponse::Item
+            ));
+            assert!(matches!(
+                receive_progress(&mut recv, &Progress::default())
+                    .await
+                    .unwrap(),
+                Frame::Response(Response::Done)
+            ));
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if body
+                    .with(|payload| {
+                        Ok(matches!(payload, Payload::Receiving(bytes) if !bytes.is_empty()))
+                    })
+                    .unwrap()
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            buffers.forget_committed("deleted");
+            assert!(
+                body.with(|payload| Ok(matches!(payload, Payload::Discarding)))
+                    .unwrap()
+            );
+            release.notify_one();
+            reader.await.unwrap();
+            assert!(body.take().unwrap().envelope.is_none());
+            source.await.unwrap();
+        })
+        .await
+        .unwrap();
+        a.close().await;
+        b.close().await;
+    }
+
+    async fn wire_done(send: &mut SendStream) {
+        self::send(send, Frame::Response(Response::Done))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires native loopback UDP"]
     async fn forget_fences_a_partial_received_body_before_acknowledging_and_drops_late_bytes() {
         use crate::{
             mesh::buffers::{Buffers, Payload},

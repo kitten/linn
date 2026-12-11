@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     mesh::{
-        buffers::{Body, Payload},
+        buffers::{Body, Payload, is_tombstone},
         jobs::SignedRun,
     },
     storage::sync::InventoryEntry,
@@ -169,10 +169,11 @@ async fn read_body(
         return Ok(BodyResponse::Mismatch);
     }
     body.with(|payload| {
-        let Payload::Receiving(bytes) = payload else {
-            return Err(Kind::Protocol.error("receive buffer expected"));
-        };
-        bytes.reserve_exact(len);
+        match payload {
+            Payload::Receiving(bytes) => bytes.reserve_exact(len),
+            Payload::Discarding => {}
+            _ => return Err(Kind::Protocol.error("receive buffer expected")),
+        }
         Ok(())
     })?;
     let mut remaining = len;
@@ -184,13 +185,15 @@ async fn read_body(
             // A ready transport chunk is copied and dropped before forget can
             // acknowledge; no application chunk lives outside the registry.
             match body.with(|payload| {
-                let Payload::Receiving(buffer) = payload else {
+                if !matches!(payload, Payload::Receiving(_) | Payload::Discarding) {
                     return Err(Kind::Protocol.error("receive buffer expected"));
-                };
+                }
                 Ok(match read.as_mut().poll(context) {
                     Poll::Pending => Poll::Pending,
                     Poll::Ready(Ok(Some(bytes))) if !bytes.is_empty() => {
-                        buffer.extend_from_slice(&bytes);
+                        if let Payload::Receiving(buffer) = payload {
+                            buffer.extend_from_slice(&bytes);
+                        }
                         Poll::Ready(Ok(bytes.len()))
                     }
                     Poll::Ready(Err(error)) => Poll::Ready(Err(Kind::read(error))),
@@ -223,6 +226,9 @@ fn encode_original(body: &Body) -> Result<usize> {
         let Payload::Item(item) = payload else {
             return Err(Kind::Protocol.error("original expected"));
         };
+        if item.envelope_hash.is_none() && !is_tombstone(item) {
+            return Err(Kind::Protocol.error("invalid tombstone"));
+        }
         let mut bytes = Limited(vec![0; 4]);
         serde_json::to_writer(
             &mut bytes,
@@ -237,6 +243,15 @@ fn encode_original(body: &Body) -> Result<usize> {
 }
 fn decode_original(body: &Body, entry: &InventoryEntry, delta: bool) -> Result<BodyResponse> {
     body.with(|payload| {
+        if matches!(payload, Payload::Discarding) {
+            *payload = Payload::Item(crate::storage::sync::Item {
+                id: entry.entry.id.clone(),
+                envelope: None,
+                envelope_hash: None,
+                body_hash: None,
+            });
+            return Ok(BodyResponse::Item);
+        }
         let Payload::Receiving(bytes) = payload else {
             return Err(Kind::Protocol.error("receive buffer expected"));
         };
@@ -250,6 +265,9 @@ fn decode_original(body: &Body, entry: &InventoryEntry, delta: bool) -> Result<B
                 }
                 if item.envelope.as_ref().map_or(0, String::len) as u64 != entry.envelope_bytes {
                     return Err(Kind::Protocol.error("original envelope size changed"));
+                }
+                if entry.entry.hash.is_none() && !is_tombstone(&item) {
+                    return Err(Kind::Protocol.error("invalid tombstone"));
                 }
                 *payload = Payload::Item(item);
                 return Ok(BodyResponse::Item);
@@ -265,4 +283,50 @@ fn decode_original(body: &Body, entry: &InventoryEntry, delta: bool) -> Result<B
         };
         Ok(response)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        mesh::buffers::Buffers,
+        storage::sync::{Entry, Item},
+    };
+
+    #[test]
+    fn hashless_items_must_be_tombstones_before_encoding_or_retention() {
+        let buffers = Buffers::default();
+        let invalid = Item {
+            id: "deleted".into(),
+            envelope: None,
+            envelope_hash: None,
+            body_hash: Some("unexpected".into()),
+        };
+        assert!(encode_original(&buffers.original(invalid.clone())).is_err());
+        let entry = InventoryEntry {
+            entry: Entry {
+                id: invalid.id.clone(),
+                hash: None,
+            },
+            frame_bytes: 1024,
+            envelope_bytes: 0,
+        };
+        let body = buffers
+            .receive(buffers.epoch(), entry.entry.clone())
+            .unwrap();
+        body.with(|payload| {
+            *payload = Payload::Receiving(
+                serde_json::to_vec(&Frame::Response(Response::Item {
+                    item: Some(invalid),
+                }))
+                .unwrap(),
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(decode_original(&body, &entry, false).is_err());
+        assert!(!body.complete());
+        buffers.forget("deleted");
+        assert!(body.with(|_| Ok(())).is_err());
+    }
 }
