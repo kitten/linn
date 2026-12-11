@@ -73,6 +73,11 @@ async fn state(tx: &libsql::Connection, head: &str) -> Result<Option<Membership>
     Ok(values.pop())
 }
 
+async fn upsert_name(tx: &libsql::Connection, peer: &str, name: &str) -> Result<()> {
+    tx.execute("INSERT INTO mesh_peer_names(endpoint,name) VALUES(?,?) ON CONFLICT(endpoint) DO UPDATE SET name=excluded.name WHERE name<>excluded.name", params![peer, name]).await?;
+    Ok(())
+}
+
 impl Replica {
     pub async fn mesh_names(&self) -> Result<crate::mesh::names::Names> {
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
@@ -95,7 +100,7 @@ impl Replica {
             return Ok(());
         }
         let tx = self.transaction(TransactionBehavior::Immediate).await?;
-        tx.execute("INSERT INTO mesh_peer_names(endpoint,name) VALUES(?,?) ON CONFLICT(endpoint) DO UPDATE SET name=excluded.name WHERE name<>excluded.name", params![peer, name]).await?;
+        upsert_name(&tx, peer, name).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -130,7 +135,7 @@ impl Replica {
         let tx = self.transaction(TransactionBehavior::Immediate).await?;
         for (peer, name) in names {
             if state.members.contains(peer) && crate::mesh::names::valid(name) {
-                tx.execute("INSERT INTO mesh_peer_names(endpoint,name) VALUES(?,?) ON CONFLICT(endpoint) DO UPDATE SET name=excluded.name WHERE name<>excluded.name", params![peer.as_str(), name.as_str()]).await?;
+                upsert_name(&tx, peer, name).await?;
             }
         }
         tx.commit().await?;
