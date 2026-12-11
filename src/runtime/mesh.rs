@@ -164,12 +164,14 @@ async fn collect_checks(
             completed = pending.join_next() => {
                 if let Some(Ok(completed)) = completed {
                     let (id, result) = record_check(completed, checks, known_names);
-                    let mut display_names = snapshot.clone();
-                    display_names.extend(known_names.clone());
-                    let event = crate::mesh::status::Progress::Checked(crate::mesh::status::Probe {
-                        peer: id, result, names: display_names,
-                    });
-                    let _ = progress.try_send(event);
+                    if let Ok(permit) = progress.try_reserve() {
+                        let mut display_names = snapshot.clone();
+                        display_names.extend(known_names.clone());
+                        let event = crate::mesh::status::Progress::Checked(crate::mesh::status::Probe {
+                            peer: id, result, names: display_names,
+                        });
+                        permit.send(event);
+                    }
                 }
             }
         }

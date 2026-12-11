@@ -140,7 +140,8 @@ name; do not trust delegated report names as local name evidence. Count-only syn
 progress carries no name lookup and performs no name-store read. Checked-peer
 progress uses directly learned names and an opportunistic cache snapshot, polled
 alongside check results without delaying them. Record each completed outcome before
-offering best-effort progress through the bounded channel; a metadata delay,
+offering best-effort progress through the bounded channel. Reserve capacity before
+cloning its display lookup or constructing an event; a metadata delay,
 slow progress consumer or deadline cannot discard an already collected outcome.
 After network checks finish, merge a fresh persisted name snapshot with directly
 observed names, preferring the direct observations. A slow optional progress snapshot
