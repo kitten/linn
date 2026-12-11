@@ -2208,6 +2208,11 @@ typed local store operations. Remove the generic replica-request dispatcher and
 its unused wire Needs/Apply/Entries/Needed/Applied forms. The public stdio
 protocol and its handshake are removed. Negotiate the mesh ALPN before exchanging data.
 
+Unsigned mesh object messages, including nested control/reply/report fields,
+ignore unknown optional fields. Missing optional fields have defaults. Required
+fields, understood types, unknown operations and frame limits remain strict;
+signed job and membership schemas retain their strict canonical encodings.
+
 Every session negotiates compatibility before original-data transfer. The Hello
 includes the caller's locally verified membership head. An equal head lets the
 receiver authorize the endpoint against its current local state and return

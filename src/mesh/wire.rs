@@ -19,12 +19,7 @@ pub const WAIT: Duration = Duration::from_secs(30);
 pub const ALPN: &[u8] = b"linn/mesh/2";
 
 #[derive(Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    content = "body",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum Frame {
     Hello {
         version: u8,

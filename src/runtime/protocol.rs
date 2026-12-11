@@ -33,7 +33,6 @@ pub(super) struct Invocation {
     pub caller: Caller,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct ReplyEnvelope {
     pub value: Value,
     pub warnings: Vec<String>,
@@ -187,4 +186,28 @@ pub(super) enum Frame {
         token: String,
         error: Option<String>,
     },
+}
+
+#[cfg(test)]
+mod extensibility_tests {
+    use super::*;
+    #[test]
+    fn response_objects_and_nested_progress_allow_optional_additions() {
+        let status = serde_json::json!({"result":"status", "endpoint":null,"service":null,"head":null,"enabled":false,"pending_leave":false,"conflict":false,"members":[],"revoked":[],"future":true,"transport":{"ready":false,"relay_connected":false,"local_discovery":false,"addresses":[],"error":null,"jobs":[],"future":{"x":1}}});
+        let reply: ReplyEnvelope = serde_json::from_value(
+            serde_json::json!({"value":{"Mesh":status},"warnings":[],"output":false,"future":1}),
+        )
+        .unwrap();
+        assert!(matches!(reply.value, Value::Mesh(_)));
+        let progress: crate::mesh::status::Progress = serde_json::from_value(serde_json::json!({"phase":"checked","data":{"peer":"p","result":{"outcome":"reachable","future":1},"future":true},"future":null})).unwrap();
+        assert!(matches!(
+            progress,
+            crate::mesh::status::Progress::Checked(_)
+        ));
+        let mut request =
+            serde_json::json!({"operation":"Check","caller":{"scope":null,"writer":null}});
+        assert!(serde_json::from_value::<Invocation>(request.clone()).is_ok());
+        request["future"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Invocation>(request).is_err());
+    }
 }

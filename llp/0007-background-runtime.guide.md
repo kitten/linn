@@ -176,7 +176,9 @@ from byte framing and from the peer exchange schema. A connection progresses thr
 Hello/Accepted, Invoke(1), streamed Invocation JSON, streamed input bytes, then
 Reply(1) with streamed reply JSON and optional output, or a typed Failure.
 Each stream ends explicitly with End. Unexpected frames, IDs, malformed JSON,
-unknown envelope fields and incomplete streams fail the exchange. The shared
+unknown request fields and incomplete streams fail the exchange. Ordinary
+application response/progress objects tolerate unknown optional fields, including
+nested unsigned mesh data; required fields and unknown result variants remain strict. The shared
 application Operation and Value enums define payloads; the client checks the
 operation/result pairing, including individual replica replies and hello version.
 Only Export returns an output stream, and its stream is required. Keep mutation

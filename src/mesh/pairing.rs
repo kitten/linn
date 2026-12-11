@@ -153,7 +153,6 @@ impl Command {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Status {
     #[serde(default)]
     pub transport: super::status::Transport,

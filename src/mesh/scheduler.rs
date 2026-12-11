@@ -12,7 +12,6 @@ const PER_TARGET: usize = 2;
 const STAGGER: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Routes {
     pub direct: bool,
     pub relay: bool,

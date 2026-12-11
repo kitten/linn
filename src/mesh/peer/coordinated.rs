@@ -13,14 +13,13 @@ use std::pin::Pin;
 use tokio::sync::{RwLock, mpsc, oneshot};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Envelope {
     pub id: u64,
     pub route: Vec<String>,
     pub command: Command,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "operation", rename_all = "snake_case")]
 pub(crate) enum Command {
     Contact {
         assignment: u64,
@@ -43,7 +42,7 @@ pub(crate) enum Command {
     Stop,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "result", rename_all = "snake_case")]
 pub(crate) enum Reply {
     Contact {
         direct: bool,
@@ -66,7 +65,6 @@ pub(crate) enum Reply {
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Fault {
     kind: Kind,
     message: String,

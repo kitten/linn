@@ -1,7 +1,6 @@
 use super::jobs::{Phase, Report};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Transport {
     pub ready: bool,
     pub relay_connected: bool,
@@ -11,7 +10,6 @@ pub struct Transport {
     pub jobs: Vec<Job>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Job {
     pub id: String,
     pub phase: Phase,
@@ -19,12 +17,7 @@ pub struct Job {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "phase",
-    content = "data",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "phase", content = "data", rename_all = "snake_case")]
 pub enum Progress {
     Admitted(super::pairing::Status),
     Sync(Job),
@@ -32,13 +25,12 @@ pub enum Progress {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Probe {
     pub peer: String,
     pub result: Reachability,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Reachability {
     Reachable,
     Failed {
@@ -85,7 +77,6 @@ mod tests {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Traversal {
     pub round: u8,
     pub level: u16,
@@ -97,7 +88,6 @@ pub struct Traversal {
     pub relay: Vec<Relay>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Contact {
     pub id: u64,
     pub source: String,
@@ -107,7 +97,6 @@ pub struct Contact {
     pub refresh: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Relay {
     pub relay: String,
     pub target: String,

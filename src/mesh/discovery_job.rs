@@ -14,7 +14,6 @@ use std::{collections::BTreeMap, future::Future, time::Duration};
 use tokio::sync::mpsc;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Observation {
     pub assignment: u64,
     pub generation: u64,

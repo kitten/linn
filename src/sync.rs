@@ -5,7 +5,7 @@ pub mod protocol {
     use serde::{Deserialize, Serialize};
     pub const MAX_FRAME: usize = 16 * 1024 * 1024;
     #[derive(Serialize, Deserialize)]
-    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    #[serde(tag = "op", rename_all = "snake_case")]
     pub enum Request {
         Inventory {
             tombstones: bool,

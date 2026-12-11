@@ -101,7 +101,6 @@ impl Phase {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Failure {
     pub peer: String,
     pub phase: Phase,
@@ -109,7 +108,6 @@ pub struct Failure {
     pub message: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
 pub struct Report {
     pub run: String,
     pub cohort: Vec<String>,
