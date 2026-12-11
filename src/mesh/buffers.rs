@@ -17,7 +17,12 @@ struct State {
 struct Cell {
     entry: Entry,
     contents: Mutex<Payload>,
-    erased: watch::Sender<bool>,
+    erased: watch::Sender<Option<Invalidation>>,
+}
+#[derive(Clone, Copy)]
+enum Invalidation {
+    Forgotten,
+    SourceEnded,
 }
 pub(super) enum Payload {
     Receiving(Vec<u8>),
@@ -35,8 +40,9 @@ impl WeakBody {
     }
     pub(crate) fn discard(&self) {
         if let Some(cell) = self.0.upgrade() {
-            *cell.contents.lock().unwrap() = Payload::Empty;
-            cell.erased.send_replace(true);
+            let mut contents = cell.contents.lock().unwrap();
+            *contents = Payload::Empty;
+            cell.erased.send_replace(Some(Invalidation::SourceEnded));
         }
     }
 }
@@ -78,7 +84,7 @@ impl Buffers {
         let cell = Arc::new(Cell {
             entry,
             contents: Mutex::new(payload),
-            erased: watch::channel(false).0,
+            erased: watch::channel(None).0,
         });
         state.cells.push(Arc::downgrade(&cell));
         Body(cell)
@@ -93,7 +99,7 @@ impl Buffers {
             let mut contents = cell.contents.lock().unwrap();
             if cell.entry.id == id {
                 *contents = Payload::Empty;
-                cell.erased.send_replace(true);
+                cell.erased.send_replace(Some(Invalidation::Forgotten));
             }
             true
         });
@@ -126,16 +132,21 @@ impl Body {
     }
     pub(super) async fn erased(&self) {
         let mut erased = self.0.erased.subscribe();
-        let _ = erased.wait_for(|erased| *erased).await;
+        let _ = erased.wait_for(Option::is_some).await;
+    }
+    pub(super) fn invalidation_error(&self) -> crate::error::Error {
+        match *self.0.erased.borrow() {
+            Some(Invalidation::Forgotten) => Self::erased_error(),
+            Some(Invalidation::SourceEnded) => {
+                Kind::Cancelled.error("source operation authority ended")
+            }
+            None => Kind::Cancelled.error("buffer has no accepted original"),
+        }
     }
     pub(super) fn with<T>(&self, work: impl FnOnce(&mut Payload) -> Result<T>) -> Result<T> {
         let mut contents = self.0.contents.lock().unwrap();
         if matches!(*contents, Payload::Empty) {
-            return Err(if *self.0.erased.borrow() {
-                Self::erased_error()
-            } else {
-                Kind::Cancelled.error("buffer has no accepted original")
-            });
+            return Err(self.invalidation_error());
         }
         work(&mut contents)
     }

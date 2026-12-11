@@ -241,7 +241,10 @@ mod tests {
         let delta = grant.claim(2, 17, 9, true).unwrap();
         let original = delta.scope.original(&buffers, item()).unwrap();
         let full = grant.claim(2, 17, 9, false).unwrap();
-        assert!(original.take().is_err());
+        let error = original.take().unwrap_err();
+        assert!(
+            matches!(error, Error::Mesh(failure) if failure.kind == Kind::Cancelled && !failure.local)
+        );
         assert!(delta.scope.ensure().is_err());
         drop(delta);
         assert!(full.scope.ensure().is_ok());
@@ -257,7 +260,10 @@ mod tests {
         let body = stream.scope.original(&buffers, item()).unwrap();
         grant.revoke();
         body.erased().await;
-        assert!(body.take().is_err());
+        let error = body.take().unwrap_err();
+        assert!(
+            matches!(error, Error::Mesh(failure) if failure.kind == Kind::Cancelled && !failure.local)
+        );
         assert!(stream.scope.original(&buffers, item()).is_err());
         assert!(stream.scope.ensure().is_err());
         assert_eq!(buffers.live_count(), 0);

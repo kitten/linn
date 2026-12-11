@@ -1265,6 +1265,9 @@ forgotten buffer or resurrect it at Apply. Keep tombstone metadata as required.
 For received tombstones, invalidate registered buffers for the committed prefix
 before replying to Apply. A rejected suffix or failed commit does not invalidate
 other transfers.
+Source-operation cancellation uses a distinct
+invalidation reason from forget and remains a cancellation, not an authentication
+failure or a claim that a local forget occurred.
 Apply authoritative tombstone checks even after complete reception. Peer-local
 forget still cannot retract bytes already delivered elsewhere; preserve that
 existing transport limitation and per-chunk delivery lease contract.

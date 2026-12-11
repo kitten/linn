@@ -138,7 +138,7 @@ pub(crate) async fn receive_body(
         biased;
         _ = body.erased() => {
             let _ = recv.stop(Kind::Cancelled.code().into());
-            Err(Body::erased_error())
+            Err(body.invalidation_error())
         },
         result = read_body(recv, body.clone(), entry, progress, delta) => result,
     }
