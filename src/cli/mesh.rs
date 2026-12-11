@@ -972,7 +972,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     );
                 } else {
                     println!(
-                        "{}", style.quiet(if style.0 { "Connections checked; a successful sync is not guaranteed." } else { "Reachability is a transport snapshot; it does not guarantee a successful sync." })
+                        "{}", style.quiet(if style.0 { "Connections checked; a successful sync is not guaranteed." } else { "Reachability confirms membership authentication at check time; it does not guarantee a successful sync." })
                     );
                 }
             } else {
@@ -1111,7 +1111,7 @@ mod tests {
         use crate::mesh::{failure::Kind, status::Reachability};
         assert_eq!(
             human_reachability(Style(true), Some(&Reachability::Reachable)),
-            "\x1b[32mReachable (transport only)\x1b[0m"
+            "\x1b[32mReachable (membership authenticated)\x1b[0m"
         );
         assert_eq!(
             human_reachability(Style(true), None),
@@ -1148,8 +1148,8 @@ mod tests {
     #[test]
     fn human_status_uses_sentence_case_without_changing_identifiers() {
         assert_eq!(
-            sentence_case("reachable (transport only)"),
-            "Reachable (transport only)"
+            sentence_case("reachable (membership authenticated)"),
+            "Reachable (membership authenticated)"
         );
         assert_eq!(
             sentence_case("unknown: TLS handshake failed"),

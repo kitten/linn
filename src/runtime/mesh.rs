@@ -103,6 +103,102 @@ pub(super) async fn run(
     (job, result)
 }
 
+async fn names(
+    store: &crate::mesh::store::Handle,
+    transport: &mesh_driver::Driver,
+) -> crate::mesh::names::Names {
+    use crate::mesh::store::{ControlStore, Step, Value};
+    let mut names = match store.step(Step::Names).await {
+        Ok(Value::Names(names)) => names,
+        _ => Default::default(),
+    };
+    transport.add_local_name(&mut names);
+    names
+}
+
+type Checks = std::collections::BTreeMap<String, crate::mesh::status::Reachability>;
+type CheckResult = (String, crate::mesh::status::Reachability, Option<String>);
+
+fn record_check(
+    (id, result, name): CheckResult,
+    checks: &mut Checks,
+    known_names: &mut crate::mesh::names::Names,
+) -> (String, crate::mesh::status::Reachability) {
+    checks.insert(id.clone(), result.clone());
+    if let Some(name) = name {
+        known_names.insert(id.clone(), name);
+    }
+    (id, result)
+}
+
+fn finish_checks(
+    pending: &mut tokio::task::JoinSet<CheckResult>,
+    checks: &mut Checks,
+    known_names: &mut crate::mesh::names::Names,
+) {
+    // Cancellation must not erase ready results when collection yielded at the deadline.
+    pending.abort_all();
+    while let Some(completed) = pending.try_join_next() {
+        if let Ok(completed) = completed {
+            record_check(completed, checks, known_names);
+        }
+    }
+}
+
+async fn collect_checks(
+    pending: &mut tokio::task::JoinSet<CheckResult>,
+    checks: &mut Checks,
+    known_names: &mut crate::mesh::names::Names,
+    cached_names: impl std::future::Future<Output = crate::mesh::names::Names>,
+    progress: &mpsc::Sender<crate::mesh::status::Progress>,
+) {
+    tokio::pin!(cached_names);
+    let mut cache_loaded = false;
+    let mut snapshot = crate::mesh::names::Names::new();
+    while !pending.is_empty() {
+        tokio::select! {
+            cached = &mut cached_names, if !cache_loaded => {
+                snapshot = cached;
+                cache_loaded = true;
+            }
+            completed = pending.join_next() => {
+                if let Some(Ok(completed)) = completed {
+                    let (id, result) = record_check(completed, checks, known_names);
+                    let mut display_names = snapshot.clone();
+                    display_names.extend(known_names.clone());
+                    let event = crate::mesh::status::Progress::Checked(crate::mesh::status::Probe {
+                        peer: id, result, names: display_names,
+                    });
+                    let _ = progress.try_send(event);
+                }
+            }
+        }
+    }
+}
+
+fn finish_status_names(
+    status: &mut crate::mesh::pairing::Status,
+    mut cached: crate::mesh::names::Names,
+) {
+    // Only names directly observed by this command override the final persisted snapshot.
+    cached.extend(std::mem::take(&mut status.names));
+    cached.retain(|id, _| status.members.contains(id));
+    status.names = cached;
+}
+
+fn reconcile_checks(status: &crate::mesh::pairing::Status, checks: &mut Checks) {
+    checks.retain(|id, _| status.members.contains(id) && Some(id) != status.endpoint.as_ref());
+    for id in &status.members {
+        if Some(id) != status.endpoint.as_ref() {
+            checks.entry(id.clone()).or_insert_with(|| {
+                crate::mesh::status::Reachability::Unknown {
+                    message: "unknown (membership learned during check)".into(),
+                }
+            });
+        }
+    }
+}
+
 async fn execute(
     store: &crate::mesh::store::Handle,
     transport: &mesh_driver::Driver,
@@ -171,13 +267,15 @@ async fn execute(
                 )
             })
             .collect();
+        let mut checked_names = crate::mesh::names::Names::new();
+        transport.add_local_name(&mut checked_names);
         if status.is_admitted() {
+            let mut pending = tokio::task::JoinSet::new();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 let Some(peer) = transport.ensure().await? else {
                     return Ok::<_, Error>(());
                 };
                 let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
-                let mut pending = tokio::task::JoinSet::new();
                 for id in checks.keys() {
                     let id = id.clone();
                     let peer = peer.clone();
@@ -188,10 +286,11 @@ async fn execute(
                             .await
                             .expect("probe slots remain open");
                         let result = peer.check_transport(&id).await;
+                        let name = result.as_ref().ok().and_then(Clone::clone);
                         (
                             id.clone(),
                             match result {
-                                Ok(()) => crate::mesh::status::Reachability::Reachable,
+                                Ok(_) => crate::mesh::status::Reachability::Reachable,
                                 Err(error) => {
                                     use crate::mesh::failure::Kind;
                                     let kind = Kind::of(&error);
@@ -203,23 +302,22 @@ async fn execute(
                                     crate::mesh::status::Reachability::Failed { kind, message }
                                 }
                             },
+                            name,
                         )
                     });
                 }
-                while let Some(result) = pending.join_next().await {
-                    if let Ok((id, result)) = result {
-                        let event =
-                            crate::mesh::status::Progress::Checked(crate::mesh::status::Probe {
-                                peer: id.clone(),
-                                result: result.clone(),
-                            });
-                        checks.insert(id, result);
-                        let _ = progress.send(event).await;
-                    }
-                }
+                collect_checks(
+                    &mut pending,
+                    &mut checks,
+                    &mut checked_names,
+                    names(store, transport),
+                    progress,
+                )
+                .await;
                 Ok(())
             })
             .await;
+            finish_checks(&mut pending, &mut checks, &mut checked_names);
         } else {
             for result in checks.values_mut() {
                 *result = crate::mesh::status::Reachability::Unknown {
@@ -227,8 +325,21 @@ async fn execute(
                 };
             }
         }
+        *status = crate::mesh::pairing::status(store).await?;
+        reconcile_checks(status, &mut checks);
         status.transport = transport.status();
         status.reachability = Some(checks);
+        checked_names.retain(|id, _| status.members.contains(id));
+        status.names = checked_names;
+    }
+    match &mut output {
+        Output::Status(status) | Output::Changed { status, .. } if status.endpoint.is_some() => {
+            finish_status_names(status, names(store, transport).await);
+            for job in &mut status.transport.jobs {
+                job.report.names = status.names.clone();
+            }
+        }
+        _ => (),
     }
     Ok(output)
 }
@@ -311,7 +422,13 @@ async fn synchronize(
     }
     .await;
     store.step(Step::Finish(None)).await?;
-    result
+    match result {
+        Ok(mut report) => {
+            report.names = names(store, transport).await;
+            Ok(report)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -321,6 +438,95 @@ mod tests {
         pairing::Command,
         store::{self, Step},
     };
+    #[tokio::test(start_paused = true)]
+    async fn completed_checks_survive_a_blocked_name_read_and_deadline() {
+        use crate::mesh::{
+            names::Names,
+            status::{Progress, Reachability},
+            store::{ControlStore, Value},
+        };
+        let (store, mut requests) = store::channel();
+        let cached = async {
+            match store.step(Step::Names).await.unwrap() {
+                Value::Names(names) => names,
+                _ => panic!("names expected"),
+            }
+        };
+        let mut pending = tokio::task::JoinSet::new();
+        pending.spawn(async {
+            (
+                "fast".into(),
+                Reachability::Reachable,
+                Some("agent@macbook".into()),
+            )
+        });
+        pending.spawn(std::future::pending::<CheckResult>());
+        let mut checks = Checks::from([
+            (
+                "fast".into(),
+                Reachability::Unknown {
+                    message: "not checked".into(),
+                },
+            ),
+            (
+                "sleeping".into(),
+                Reachability::Unknown {
+                    message: "not checked".into(),
+                },
+            ),
+        ]);
+        let mut known_names = Names::new();
+        let (progress, mut events) = mpsc::channel(4);
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            collect_checks(
+                &mut pending,
+                &mut checks,
+                &mut known_names,
+                cached,
+                &progress,
+            ),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "the sleeping peer must exhaust the deadline"
+        );
+        assert!(matches!(checks["fast"], Reachability::Reachable));
+        assert!(matches!(checks["sleeping"], Reachability::Unknown { .. }));
+        let Progress::Checked(probe) = events.try_recv().unwrap() else {
+            panic!("checked progress expected")
+        };
+        assert_eq!(probe.peer, "fast");
+        assert_eq!(probe.names["fast"], "agent@macbook");
+        let request = requests.try_recv().unwrap();
+        assert!(matches!(request.step, Step::Names));
+        assert!(
+            request.reply.is_closed(),
+            "optional read is cancelled at the deadline"
+        );
+    }
+
+    #[test]
+    fn checked_status_reconciles_added_removed_and_local_members() {
+        use crate::mesh::status::Reachability;
+        let status = serde_json::from_value(serde_json::json!({
+            "endpoint":"local","service":null,"head":null,"enabled":true,
+            "pending_leave":false,"conflict":false,"members":["local","kept","added"],"revoked":["removed"]
+        })).unwrap();
+        let mut checks = Checks::from([
+            ("kept".into(), Reachability::Reachable),
+            ("removed".into(), Reachability::Reachable),
+            ("local".into(), Reachability::Reachable),
+        ]);
+        reconcile_checks(&status, &mut checks);
+        assert_eq!(checks.len(), 2);
+        assert!(matches!(checks["kept"], Reachability::Reachable));
+        assert!(matches!(checks["added"], Reachability::Unknown { .. }));
+        assert!(!checks.contains_key("removed"));
+        assert!(!checks.contains_key("local"));
+    }
+
     #[tokio::test]
     async fn failed_transport_suspension_preserves_pending_self_revocation() {
         use std::os::unix::fs::PermissionsExt;
@@ -515,5 +721,207 @@ mod tests {
         advertisement.stop();
         target.close().await;
         dispatcher.abort();
+    }
+}
+
+#[cfg(test)]
+mod checked_status_regressions {
+    use super::*;
+    use crate::mesh::{
+        failure::Kind,
+        names::Names,
+        status::{Probe, Progress, Reachability},
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn final_names_preserve_direct_observations_and_newer_persisted_names() {
+        let mut pending = tokio::task::JoinSet::new();
+        pending.spawn(async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            ("a".into(), Reachability::Reachable, Some("direct-a".into()))
+        });
+        let snapshot = Names::from([
+            ("a".into(), "stale-a".into()),
+            ("b".into(), "stale-b".into()),
+        ]);
+        let mut observed = Names::new();
+        let (progress, _events) = mpsc::channel(2);
+        collect_checks(
+            &mut pending,
+            &mut Checks::new(),
+            &mut observed,
+            std::future::ready(snapshot),
+            &progress,
+        )
+        .await;
+        assert_eq!(
+            observed.len(),
+            1,
+            "a progress snapshot is not a direct observation"
+        );
+        let mut status: crate::mesh::pairing::Status = serde_json::from_value(serde_json::json!({
+            "endpoint":null,"service":null,"head":null,"enabled":true,"pending_leave":false,"conflict":false,"members":["a","b"],"revoked":["removed"]
+        })).unwrap();
+        status.names = observed;
+        finish_status_names(
+            &mut status,
+            Names::from([
+                ("a".into(), "persisted-a".into()),
+                ("b".into(), "new-b".into()),
+                ("removed".into(), "removed-name".into()),
+            ]),
+        );
+        assert_eq!(status.names["a"], "direct-a");
+        assert_eq!(status.names["b"], "new-b");
+        assert!(!status.names.contains_key("removed"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_keeps_checks_completed_before_collection_was_scheduled() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let finished = Arc::new(AtomicUsize::new(0));
+        let mut pending = tokio::task::JoinSet::new();
+        for index in 0..256 {
+            let finished = finished.clone();
+            pending.spawn(async move {
+                finished.fetch_add(1, Ordering::SeqCst);
+                (index.to_string(), Reachability::Reachable, None)
+            });
+        }
+        while finished.load(Ordering::SeqCst) != 256 {
+            tokio::task::yield_now().await;
+        }
+        let mut checks = Checks::new();
+        let mut names = Names::new();
+        let (progress, _events) = mpsc::channel(2);
+        let deadline = tokio::time::timeout(
+            Duration::from_secs(10),
+            collect_checks(
+                &mut pending,
+                &mut checks,
+                &mut names,
+                std::future::pending::<Names>(),
+                &progress,
+            ),
+        );
+        // All peer tasks finished before the command was next scheduled at its deadline.
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let _ = deadline.await;
+        finish_checks(&mut pending, &mut checks, &mut names);
+        assert_eq!(
+            checks.len(),
+            256,
+            "ready peer outcomes were discarded at the deadline"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_cache_keeps_previously_known_offline_names() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let mut pending = tokio::task::JoinSet::new();
+        let a_task = a.clone();
+        pending.spawn(async move {
+            (
+                a_task,
+                Reachability::Reachable,
+                Some("agent@macbook".into()),
+            )
+        });
+        let b_task = b.clone();
+        pending.spawn(async move {
+            (
+                b_task,
+                Reachability::Failed {
+                    kind: Kind::Offline,
+                    message: "offline".into(),
+                },
+                None,
+            )
+        });
+        let snapshot = Names::from([
+            (a.clone(), "agent@macbook".into()),
+            (b.clone(), "agent@macbook".into()),
+        ]);
+        let final_snapshot = snapshot.clone();
+        let cached = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            snapshot
+        };
+        let mut checks = Checks::new();
+        let mut names = Names::new();
+        let (progress, _events) = mpsc::channel(4);
+        collect_checks(&mut pending, &mut checks, &mut names, cached, &progress).await;
+        let mut status: crate::mesh::pairing::Status = serde_json::from_value(serde_json::json!({
+            "endpoint":null,"service":null,"head":null,"enabled":true,"pending_leave":false,"conflict":false,"members":[a,b],"revoked":[]
+        })).unwrap();
+        status.names = names;
+        finish_status_names(&mut status, final_snapshot);
+        assert_eq!(
+            status.names.get(&b).map(String::as_str),
+            Some("agent@macbook"),
+            "previously cached offline name was lost"
+        );
+        assert_eq!(
+            crate::mesh::names::label(&a, &status.names).as_deref(),
+            Some("agent@macbook (AAAA)")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_progress_keeps_all_completed_check_results() {
+        let mut pending = tokio::task::JoinSet::new();
+        pending.spawn(async { ("first".into(), Reachability::Reachable, None) });
+        pending.spawn(async { ("second".into(), Reachability::Reachable, None) });
+        tokio::task::yield_now().await;
+        let mut checks = Checks::from([
+            (
+                "first".into(),
+                Reachability::Unknown {
+                    message: "not checked".into(),
+                },
+            ),
+            (
+                "second".into(),
+                Reachability::Unknown {
+                    message: "not checked".into(),
+                },
+            ),
+        ]);
+        let mut names = Names::new();
+        let (progress, _events) = mpsc::channel(1);
+        progress
+            .send(Progress::Checked(Probe {
+                peer: "already sent".into(),
+                result: Reachability::Reachable,
+                names: Names::new(),
+            }))
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            collect_checks(
+                &mut pending,
+                &mut checks,
+                &mut names,
+                std::future::ready(Names::new()),
+                &progress,
+            ),
+        )
+        .await;
+        assert!(
+            result.is_ok(),
+            "slow progress delivery must not hold up completed checks"
+        );
+        assert!(
+            checks
+                .values()
+                .all(|r| matches!(r, Reachability::Reachable)),
+            "an already completed check remained unknown: {}",
+            serde_json::to_string(&checks).unwrap()
+        );
     }
 }

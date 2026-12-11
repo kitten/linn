@@ -311,7 +311,7 @@ mod tests {
             while let Some(request) = requests.recv().await {
                 let result = match request.step {
                     Step::Membership(_) => Value::Membership(Some(current.clone())),
-                    Step::Authorize(_) | Step::Finish(None) => Value::Done,
+                    Step::Authorize(_) | Step::CacheName { .. } | Step::Finish(None) => Value::Done,
                     _ => panic!("an offline target cannot exchange records"),
                 };
                 let _ = request.reply.send(Ok(result));

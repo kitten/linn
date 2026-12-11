@@ -29,12 +29,13 @@ Migration 11 (`src/storage/migrations/0011-sync-sizes.sql`) adds the current-ite
 encoded-response/original-envelope sizes and monotonic ordinals in the same
 libSQL file. Original envelopes remain unchanged.
 Original records, history and tombstones survive these migrations. Local
-RPC compatibility is 9, mesh job/ALPN profile is 2, and signed membership
-event/receipt profile is 1.
+RPC compatibility is 10, mesh ALPN profile is 3, signed job profile is 2,
+and signed membership event/receipt profile is 1. Migration 12 adds the local
+peer-name cache without changing originals or signed history.
 
 Address discovery consists of IPv4 LAN/loopback mDNS and Iroh's connection
 mechanisms through the configured relay. Linn has no cloud address-hint API,
-peer-label facility, cross-service federation, automatic record scheduler or
+cross-service federation, automatic record scheduler or
 cross-job connection coalescing. Direct remote paths are opportunistic; pairing
 and relay-only connectivity depend on the configured service. Already-paired
 same-host endpoints can rediscover each other with the service unavailable.
@@ -92,20 +93,67 @@ silently authorize a component already known to have forked.
 
 Persist signed membership events, verified heads, revocations and the service
 URL in the selected database. Discovery hints are ephemeral in-memory state;
-restarting an owner rebuilds them from discovery. Status identifies peers by
-endpoint key. Network state never enters original envelopes or another client
+restarting an owner rebuilds them from discovery. Status identifies peers by endpoint key with optional cached display names. Network state never enters original envelopes or another client
 database.
 
 ## Peer names
 
-Optional peer names are display metadata keyed by endpoint identity. They never
-select a peer or change membership. Migration 12 adds `mesh_peer_names(endpoint,name)`
-to the selected local libSQL file. Cache writes require current membership
-authorization and update changed values only. Preserve cached names across restarts,
-prune entries outside membership when its verified head advances, and clear them
-on identity reset. No second cache file or original-data enrichment is introduced.
-Names must be nonblank UTF-8, at most 128 bytes, and contain no control, format,
-line-separator or paragraph-separator characters.
+A name is optional display metadata, never an identity, membership fact or command
+selector. Generate `username@short-hostname` once per peer startup using the
+effective account and native hostname APIs, independently of shell environment
+variables and desktop sessions. Restart picks up account/host changes. There are
+no naming commands, flags or overrides. Failed lookups omit the name.
+
+Mesh ALPN `linn/mesh/3` is the transport version; Hello no longer repeats a
+version field. Hello carries the verified head, a required `sync` or `check`
+purpose, and optional `name`. Authorized is an object with optional `name` on both
+matching-head and full-proof paths. Optional unsigned object fields, including
+nested control/reply/report fields, are ignored when unknown; absent optional
+fields have defaults. Required fields, understood types, unknown operations,
+frame limits and authorization remain strict. Signed job and membership formats
+retain their versions, strict schemas and canonical signature arithmetic.
+Compact positional inventory rows retain their exact shape. Required behavior
+changes still need a transport upgrade, rather than a silently ignored field.
+
+Exchange names through the existing membership handshake without additional
+messages, signatures, relay requests or discovery announcements. Accept a name
+only after the authenticated endpoint passes membership authorization and proof
+completion. Names must be nonblank UTF-8, at most 128 bytes, and contain no control,
+format, line-separator or paragraph-separator characters. Missing, wrong-type or
+unusable names are ignored without failing the handshake. Name-cache failures do
+not fail otherwise successful authorization or record synchronization. Offer name
+writes with a nonblocking try-send through the existing bounded store queue; full
+or closed queues drop this optional update until a later handshake. Detached cache
+writes still revalidate membership when executed. Handshake completion and its
+permit never wait for a cache acknowledgement or name persistence.
+
+Migration 12 creates `mesh_peer_names(endpoint,name)` in the selected local libSQL
+file. Cache only directly learned names, update changed values only, and retain
+them across restarts for offline presentation. Prune entries outside current
+membership when its verified head advances; reset clears the cache. There is no
+second cache file, relay distribution, name forwarding, expiry timer or uniqueness
+registry. Peers not yet contacted remain identifiable by their full endpoint IDs.
+
+Local status, reports and checked-peer progress carry one optional ID-to-name
+lookup per output. Populate it from this store's cache and running peer's local
+name; do not trust delegated report names as local name evidence. Count-only sync
+progress carries no name lookup and performs no name-store read. Checked-peer
+progress uses directly learned names and an opportunistic cache snapshot, polled
+alongside check results without delaying them. Record each completed outcome before
+offering best-effort progress through the bounded channel; a metadata delay,
+slow progress consumer or deadline cannot discard an already collected outcome.
+After network checks finish, merge a fresh persisted name snapshot with directly
+observed names, preferring the direct observations. A slow optional progress snapshot
+must not erase cached offline names or change final collision groups. At the check
+deadline, cancel unfinished probes and drain already-ready outcomes without waiting
+for progress delivery or another network result; cooperative scheduling must not
+erase completed checks. Resolve labels
+in presentation without replacing any identity field. Unique names display as
+`agent@macbook`; duplicate names display as `agent@macbook (A3F9)`, using an
+uppercase endpoint prefix of at least four characters, extended only to resolve
+prefix collisions. Groups use the known membership, independent of output
+filtering. Keep full endpoint IDs copyable and use them for revocation. Names
+never enter original envelopes, exports or mDNS advertisements.
 
 ## XDG locations and account context
 
@@ -1528,12 +1576,12 @@ Iroh paths is not a cold-path baseline.
 Validate job-wide outcome reuse, delegated discovery, final reconciliation and
 pressure-induced reopening against that baseline. Credit shared-outcome latency
 gains only with validated native negative evidence; a larger protocol cannot
-mask a broken transport observation. The normal binary advertises only profile 2 and always
+mask a broken transport observation. The normal binary advertises only ALPN profile 3 and always
 applies the twenty-second discovery cap. Require the complete coverage, security
 and lifecycle suite for that path; retain no rollout gate or recursive profile-1
 implementation.
 
-Test a mixed profile-1/profile-2 cohort: every observed profile-1 peer must appear
+Test profile-3 peers against older ALPN profiles 1 and 2: every observed incompatible peer must appear
 by endpoint ID with the update instruction in sync and checked-status human/JSON
 results. Both commands return a real version failure, without record exchange,
 recursive fallback or offline/partial-success masking. Ordinary idle status must
@@ -1773,7 +1821,7 @@ goodbyes update hints; removed and locally revoked endpoints lose their hints.
 
 Only approved, non-self endpoint IDs with mDNS discovery TXT profile version 1
 and nonzero ports enter Linn's address lookup, with at most 32 IPv4 addresses
-per approved endpoint. The mesh ALPN/job profile remains 2. Prioritize loopback within that cap. Re-browse cached records when
+per approved endpoint. The mesh ALPN profile is 3 and signed job profile remains 2. Prioritize loopback within that cap. Re-browse cached records when
 membership changes so a newly approved peer need not reannounce. The library's
 internal DNS cache also contains untrusted records: sample its record counters
 once per second and stop discovery with a visible error when their sum exceeds
@@ -1922,24 +1970,25 @@ When no first-sync result exists, suggest `linn sync` without claiming that reco
 have never synced; the result describes this command, not transfer history.
 
 `sync:status` remains local by default, explicitly marking remote reachability
-unknown. Optional `--check` tests transport connectivity to known remote peers,
-with at most eight concurrent checks and a ten-second probe deadline. Emit a
-typed progress result for each completed peer immediately over local IPC; render
-human results as they arrive instead of withholding them behind the slowest peer.
-Retain a final aggregate result when all checks finish or the deadline expires;
-mark uncompleted peers unknown. Follow LLP 0009's stderr/progress cleanup and
-single final JSON-result rules, without duplicating completed lines on terminal
-stdout. Queued or unfinished peers remain unknown; a connection failure is reported as unreachable
-at check time. This is an authenticated endpoint transport snapshot, not proof
-of membership authorization or successful record exchange. No records transfer,
-no membership refresh is requested and no mesh job begins. Reachability results
-are returned only for checked status, as an optional JSON `reachability` map;
-ordinary status JSON is unchanged. The additional local check-status request is
-introduced in application compatibility 6 and retained in compatibility 7;
-checked status does not negotiate a mesh job or transfer records.
-Checked status does negotiate authenticated transport/ALPN compatibility and
-reports identified profile-1 peers as named `update linn` version failures, not
-as offline checks. Its aggregate command fails if any such peer is observed.
+unknown. Optional `--check` authenticates membership and exchanges names with known
+remote peers, with at most eight concurrent checks and a ten-second overall deadline.
+Use the existing handshake with `check` purpose, including the ordinary bounded
+proof exchange on differing heads. Finish both QUIC stream directions explicitly
+without waiting for Begin, registering a job or accessing originals. Offer typed
+progress for each completed peer immediately, including newly learned names. Drop
+intermediate progress when its bounded channel is full; the final aggregate remains
+authoritative and retains completed outcomes independently of progress delivery.
+Retain a final aggregate result when checks finish or the deadline expires; queued
+or unfinished peers remain unknown. Refresh local membership/status after checks,
+remove reachability entries outside the current remote membership, and add explicit
+unknown entries for newly learned members that were not checked.
+Follow LLP 0009's stderr/progress cleanup and single final JSON-result rules.
+Reachability confirms membership authentication at check time, never successful
+record synchronization. No records transfer and no mesh job begins. Only checked
+status returns an optional JSON `reachability` map; optional name lookups can also
+appear in ordinary status. Fresh checks negotiate ALPN compatibility and report
+older ALPN peers with endpoint IDs and actionable `update linn` version failures,
+not offline checks. The aggregate command fails if any such peer is observed.
 Ordinary local status can show version failures only from an active job; after
 a job ends it reports remote compatibility/reachability unknown until a fresh
 check. Never cache a prior sync's failure to supply later idle status. Preserve
@@ -2210,7 +2259,7 @@ transaction: concurrent changes can require another run to converge.
 ## Replica wire contract
 
 Keep bounded, typed original-item exchanges separate from membership control,
-Iroh relay datagrams and local IPC. Mesh profile 2 uses length-prefixed bounded
+Iroh relay datagrams and local IPC. Mesh ALPN profile 3 uses length-prefixed bounded
 JSON on authenticated QUIC streams with a 16 MiB frame limit. Retain inventory,
 get and finish requests on source streams. Inventory requests carry the item
 class and exclusive cursor, and Get requests carry the item ID. Keep Needs and
@@ -2218,11 +2267,6 @@ grouped Apply as
 typed local store operations. Remove the generic replica-request dispatcher and
 its unused wire Needs/Apply/Entries/Needed/Applied forms. The public stdio
 protocol and its handshake are removed. Negotiate the mesh ALPN before exchanging data.
-
-Unsigned mesh object messages, including nested control/reply/report fields,
-ignore unknown optional fields. Missing optional fields have defaults. Required
-fields, understood types, unknown operations and frame limits remain strict;
-signed job and membership schemas retain their strict canonical encodings.
 
 Every session negotiates compatibility before original-data transfer. The Hello
 includes the caller's locally verified membership head. An equal head lets the
@@ -2412,7 +2456,9 @@ certifies `offline`; transport receipt of an offline application code remains
 unresolved until independently certified. A failing control stream is reset
 with its category before cancellation drops its owner; connection closes use the same codes. Receivers decode either path,
 preserving the remote category even when the rest of a failure response cannot
-arrive. Only service-unavailable failures permit cached-membership fallback;
+arrive. Checked-peer stream completion uses the same read-error classification on
+both sides: typed resets and connection failures retain their categories; only
+bytes beyond the expected empty terminal stream are a protocol failure. Only service-unavailable failures permit cached-membership fallback;
 explicit authorization, protocol or verification failures are returned. A
 publication failure takes precedence over a concurrent network failure so
 recovery is not hidden. Typed failure reporting does not authorize automatic
@@ -2598,25 +2644,26 @@ bounded active-run entries with no terminal retention after result delivery.
 The signed depth bound is cohort size minus one; a chain must not be cut at
 16 edges when more stable reachable members remain.
 
-Use mesh ALPN/job profile 2 for these incompatible semantics and reject profile
-1 with a typed version failure; do not silently fall back to recursive fan-out.
-Report profile-1 incompatibility as a real typed version failure in sync results
+Use mesh ALPN profile 3 with signed job profile 2 and reject ALPN profiles
+1 and 2 with a typed version failure; do not silently fall back to recursive fan-out.
+Report older-ALPN incompatibility as a real typed version failure in sync results
 and fresh `sync:status --check` results. Name every affected peer endpoint ID and
 give the actionable instruction `update linn on peer <peer-id>, then retry`.
 Include the affected IDs and update action in machine-readable diagnostics as
 well as human output. Do not collapse it into offline, unknown reachability or
 partial-success outcomes, and continue checking other peers so the result names
-all observed profile-1 peers rather than only the first. Do not exchange
+all observed incompatible peers rather than only the first. Do not exchange
 records, delegate jobs or fall back to recursive fan-out with these peers.
 Unknown protocol versions receive an equally explicit unsupported-version update
 error without inventing a profile number from an ambiguous transport timeout.
 
-Use local RPC compatibility 9 for the structured round/assignment progress,
+Use local RPC compatibility 10 for optional names, authenticated checks and
+extensible response/progress objects, retaining the structured round/assignment progress,
 including no-known-direct-route source/target pairs, and
 expanded partial-result reasons and sent-item report counters. Signed membership
 and original-item formats remain unchanged. The specified level protocol supersedes the recursive
 profile-1 traversal. [The peer implementation](../src/mesh/peer.rs) and its
-job/control/progress types implement profile 2 unconditionally; retain old
+job/control/progress types retain job profile 2 under ALPN profile 3; retain old
 profile-1 behavior only as an external compatibility-rejection fixture.
 
 ## Bounded forwarding and duplicate control

@@ -154,6 +154,9 @@ impl Command {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub names: crate::mesh::names::Names,
+
     #[serde(default)]
     pub transport: super::status::Transport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,6 +315,7 @@ pub async fn status(store: &impl ControlStore) -> Result<Status> {
         None
     };
     Ok(Status {
+        names: Default::default(),
         transport: Default::default(),
         reachability: None,
         endpoint: identity.as_ref().map(|id| endpoint(&id.key)),

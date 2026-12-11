@@ -1624,6 +1624,7 @@ mod tests {
                     wire::send(
                         &mut server,
                         &Frame::Progress(Progress::Admitted(Status {
+                            names: Default::default(),
                             reachability: None,
                             transport: Default::default(),
                             endpoint: Some("1".repeat(64)),

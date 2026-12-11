@@ -16,21 +16,41 @@ use std::{io::Write, time::Duration};
 mod body;
 pub(crate) use body::{BodyResponse, receive_body, send_body};
 pub const WAIT: Duration = Duration::from_secs(30);
-pub const ALPN: &[u8] = b"linn/mesh/2";
+pub const ALPN: &[u8] = b"linn/mesh/3";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Sync,
+    Check,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum Frame {
     Hello {
-        version: u8,
         head: String,
+        purpose: Purpose,
+        #[serde(
+            default,
+            deserialize_with = "super::names::deserialize",
+            skip_serializing_if = "Option::is_none"
+        )]
+        name: Option<String>,
     },
     Proof {
         events: Vec<Acceptance>,
         done: bool,
     },
     Ack,
-    Authorized,
+    Authorized {
+        #[serde(
+            default,
+            deserialize_with = "super::names::deserialize",
+            skip_serializing_if = "Option::is_none"
+        )]
+        name: Option<String>,
+    },
     Begin {
         job: SignedRun,
         replaces_parent: Option<String>,
@@ -226,7 +246,7 @@ async fn send_inner(
             | Frame::InventoryPage(_)
             | Frame::DeltaInventory { .. }
             | Frame::DeltaEntries { .. } => 1,
-            Frame::Hello { .. } | Frame::Proof { .. } | Frame::Ack | Frame::Authorized => 2,
+            Frame::Hello { .. } | Frame::Proof { .. } | Frame::Ack | Frame::Authorized { .. } => 2,
             _ => 3,
         };
         let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
@@ -328,6 +348,46 @@ fn valid_frame_size(len: usize, limit: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn optional_fields_are_extensible_but_required_semantics_stay_strict() {
+        use super::Frame;
+        use serde_json::json;
+        for name in [
+            json!(null),
+            json!(42),
+            json!({"future":true}),
+            json!("bad\nname"),
+            json!("x".repeat(129)),
+        ] {
+            let frame: Frame = serde_json::from_value(json!({"type":"hello", "body":{"head":"h", "purpose":"check", "name":name, "future":{"nested":[1,2]}}})).unwrap();
+            assert!(matches!(frame, Frame::Hello { name: None, .. }));
+        }
+        let frame: Frame =
+            serde_json::from_value(json!({"type":"authorized", "body":{"future":1}})).unwrap();
+        assert!(matches!(frame, Frame::Authorized { name: None }));
+        let frame: Frame = serde_json::from_value(json!({"type":"command", "body":{"id":1,"route":[],"extra":true,"command":{"operation":"contact","assignment":2,"target":"p","routes":{"direct":true,"relay":false,"future":true},"future":null}}})).unwrap();
+        assert!(matches!(frame, Frame::Command(_)));
+        for bad in [
+            json!({"type":"hello","body":{"purpose":"check"}}),
+            json!({"type":"hello","body":{"head":42,"purpose":"check"}}),
+            json!({"type":"hello","body":{"head":"h","purpose":"future"}}),
+            json!({"type":"future","body":{}}),
+        ] {
+            assert!(serde_json::from_value::<Frame>(bad).is_err());
+        }
+        let job = crate::mesh::jobs::Run {
+            version: 2,
+            id: "i".into(),
+            initiator: "p".into(),
+            head: "h".into(),
+            cohort: vec![],
+            max_hops: 0,
+        };
+        let mut signed = serde_json::to_value(job).unwrap();
+        signed["future"] = json!(true);
+        assert!(serde_json::from_value::<crate::mesh::jobs::Run>(signed).is_err());
+    }
+
     use super::*;
     use std::sync::Mutex;
     use tokio::sync::oneshot::error::TryRecvError;
@@ -862,25 +922,27 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires native loopback UDP"]
     async fn mixed_cohort_alpn_rejection_is_a_version_failure() {
-        let current = endpoint(ALPN).await;
-        let old = endpoint(b"linn/mesh/1").await;
-        let address = EndpointAddr::new(old.id()).with_ip_addr(old.bound_sockets()[0]);
-        let (result, rejected) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(current.connect(address, ALPN), async {
-                old.accept().await.unwrap().await
+        for alpn in [b"linn/mesh/1", b"linn/mesh/2"] {
+            let current = endpoint(ALPN).await;
+            let old = endpoint(alpn).await;
+            let address = EndpointAddr::new(old.id()).with_ip_addr(old.bound_sockets()[0]);
+            let (result, rejected) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(current.connect(address, ALPN), async {
+                    old.accept().await.unwrap().await
+                })
             })
-        })
-        .await
-        .unwrap();
-        let error = crate::mesh::failure::Kind::connect(result.unwrap_err());
-        assert_eq!(
-            crate::mesh::failure::Kind::of(&error),
-            crate::mesh::failure::Kind::Version,
-            "{error}"
-        );
-        assert!(rejected.is_err());
-        current.close().await;
-        old.close().await;
+            .await
+            .unwrap();
+            let error = crate::mesh::failure::Kind::connect(result.unwrap_err());
+            assert_eq!(
+                crate::mesh::failure::Kind::of(&error),
+                crate::mesh::failure::Kind::Version,
+                "{error}"
+            );
+            assert!(rejected.is_err());
+            current.close().await;
+            old.close().await;
+        }
     }
 
     #[tokio::test]

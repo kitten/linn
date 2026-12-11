@@ -190,6 +190,14 @@ impl Driver {
             self.cancellation.gate.store(false, Ordering::Release);
         }
     }
+    pub(super) fn add_local_name(&self, names: &mut crate::mesh::names::Names) {
+        if let Some(peer) = &self.view.lock().unwrap().peer
+            && let Some((id, name)) = peer.local_name()
+        {
+            names.insert(id.to_owned(), name.to_owned());
+        }
+    }
+
     pub(super) fn status(&self) -> Transport {
         let view = self.view.lock().unwrap();
         if let Some(peer) = &view.peer {

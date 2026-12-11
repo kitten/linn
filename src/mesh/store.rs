@@ -175,6 +175,15 @@ impl ControlStore for Handle {
     }
 }
 impl Handle {
+    /// Optional display metadata never reserves capacity or waits for persistence.
+    pub(crate) fn cache_name(&self, peer: &str, name: String) {
+        let (message, _, delivery) = self.message(Step::CacheName {
+            peer: peer.into(),
+            name,
+        });
+        drop(delivery);
+        let _ = self.sender.try_send(message);
+    }
     pub(crate) async fn lease(
         &self,
         step: Step,
@@ -368,6 +377,26 @@ mod tests {
         mesh::jobs::{Run, SignedRun},
         storage::sync::{Entry, Item},
     };
+
+    #[tokio::test]
+    async fn optional_names_never_wait_for_queue_capacity_or_a_reply() {
+        let (handle, mut jobs) = channel();
+        for _ in 0..128 {
+            handle.cache_name("peer", "agent@macbook".into());
+        }
+        let mut count = 0;
+        while let Ok(job) = jobs.try_recv() {
+            assert!(matches!(job.step, Step::CacheName { .. }));
+            assert!(job.reply.is_closed());
+            count += 1;
+        }
+        assert_eq!(
+            count, 64,
+            "the existing store queue bounds optional metadata"
+        );
+        drop(jobs);
+        handle.cache_name("peer", "agent@macbook".into());
+    }
 
     #[tokio::test]
     async fn only_original_reads_and_chunk_writes_pin_following_publication() {

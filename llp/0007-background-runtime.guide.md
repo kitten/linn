@@ -365,7 +365,11 @@ against this rule; no build system can infer that compatibility decision.
 Application compatibility 8 adds the serialized `sent` counter to sync reports,
 progress and active-job status. Compatibility-7 clients reject unknown report
 fields, so reject their application handshakes before sending these values.
-Lifecycle status/stop remains version 1.
+Lifecycle status/stop remains version 1. Application compatibility 10 adds optional
+peer-name lookups and membership-authenticated checks, and makes ordinary mesh
+responses/progress extensible for future additive fields. Invocation requests
+remain strict. Schema 12 fences the peer-name cache; neither change alters the
+stable lifecycle handshake or daemon status/stop compatibility.
 
 Authenticate peer account and compare lifecycle protocol, application compatibility,
 schema capability and full store identity before operations. Before sending any

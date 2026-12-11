@@ -63,7 +63,7 @@ async fn native_idle_role_has_no_elapsed_expiry_and_entry_pressure_is_explicit()
                         Value::Membership(Some(state.clone()))
                     }
                     Step::Finish(None) => Value::Done,
-                    Step::Authorize(_) => Value::Done,
+                    Step::Authorize(_) | Step::CacheName { .. } => Value::Done,
                     _ => panic!("metadata continuation must not exchange records"),
                 };
                 let _ = request.reply.send(Ok(reply));
@@ -1485,7 +1485,7 @@ async fn run_scenario(scenario: Scenario) -> serde_json::Value {
                         }
                         Value::SourceSnapshot(captured_cutoff)
                     }
-                    Step::Authorize(_) => Value::Done,
+                    Step::Authorize(_) | Step::CacheName { .. } => Value::Done,
                     Step::Needs { entries, .. } => {
                         if index == 2 && let Some(probe) = &probe && probe.kind == PipelineProbeKind::Prefetch
                             && entries.len() == crate::storage::sync::PAGE && !probe.used.swap(true, Ordering::AcqRel)
@@ -2240,7 +2240,7 @@ fn metadata_store(state: Membership) -> (Handle, tokio::task::JoinHandle<()>) {
                 Step::Membership(_) => Value::Membership(Some(state.clone())),
                 Step::Finish(None) => Value::Done,
                 Step::SourceSnapshot(_) => Value::SourceSnapshot(0),
-                Step::Authorize(_) => Value::Done,
+                Step::Authorize(_) | Step::CacheName { .. } => Value::Done,
                 _ => panic!("metadata-only fixture must never exchange records"),
             };
             let _ = request.reply.send(Ok(value));
@@ -2688,7 +2688,7 @@ async fn native_admitted_peer_loss_mid_round_is_unresolved_and_fails_command() {
             let value = match request.step {
                 Step::Membership(_) => Value::Membership(Some(membership.clone())),
                 Step::Finish(None) => Value::Done,
-                Step::Authorize(_) => Value::Done,
+                Step::Authorize(_) | Step::CacheName { .. } => Value::Done,
                 Step::SourceSnapshot(_) => {
                     if let Some(entered) = entered.take() {
                         let _ = entered.send(());

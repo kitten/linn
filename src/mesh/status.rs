@@ -26,6 +26,9 @@ pub enum Progress {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Probe {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub names: crate::mesh::names::Names,
+
     pub peer: String,
     pub result: Reachability,
 }
@@ -44,7 +47,7 @@ pub enum Reachability {
 impl std::fmt::Display for Reachability {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Reachable => f.write_str("reachable (transport only)"),
+            Self::Reachable => f.write_str("reachable (membership authenticated)"),
             Self::Failed { message, .. } | Self::Unknown { message } => f.write_str(message),
         }
     }
@@ -58,6 +61,7 @@ mod tests {
         let peer = "a".repeat(64);
         let probe = Probe {
             peer: peer.clone(),
+            names: Default::default(),
             result: Reachability::Failed {
                 kind: crate::mesh::failure::Kind::Version,
                 message: format!("update linn on peer {peer}, then retry"),

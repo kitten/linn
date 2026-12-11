@@ -96,6 +96,7 @@ pub(crate) struct Peer {
     pub endpoint: Endpoint,
     pub local_error: Option<String>,
     local: String,
+    name: Option<String>,
     key: iroh::SecretKey,
     relay: RelayUrl,
     store: Handle,
@@ -229,6 +230,7 @@ impl Peer {
         let local_error = discovery.as_ref().err().map(bounded);
         Arc::new(Self {
             local: endpoint.id().to_string(),
+            name: super::names::local(),
             endpoint,
             local_error,
             key: identity.key,
@@ -445,29 +447,76 @@ impl Peer {
             }
         }
     }
+    fn remember_name(&self, peer: &str, name: Option<String>) {
+        if let Some(name) = name {
+            self.store.cache_name(peer, name);
+        }
+    }
+
+    pub(crate) fn local_name(&self) -> Option<(&str, &str)> {
+        self.name.as_deref().map(|name| (self.local.as_str(), name))
+    }
+
     async fn handshake_client(
         &self,
         send: &mut SendStream,
         recv: &mut RecvStream,
         peer: &str,
     ) -> Result<()> {
+        self.handshake_with_purpose(send, recv, peer, wire::Purpose::Sync)
+            .await
+            .map(|_| ())
+    }
+
+    async fn handshake_with_purpose(
+        &self,
+        send: &mut SendStream,
+        recv: &mut RecvStream,
+        peer: &str,
+        purpose: wire::Purpose,
+    ) -> Result<Option<String>> {
         let head = store::membership(&self.store, None)
             .await?
             .ok_or_else(|| Kind::Authentication.error("no trusted mesh membership"))?
             .head;
-        wire::send(send, Frame::Hello { version: 2, head }).await?;
-        match wire::receive_limit(recv, 4096).await? {
-            Frame::Authorized => return self.authorized(peer).await,
-            Frame::Ack => (),
+        wire::send(
+            send,
+            Frame::Hello {
+                head,
+                purpose,
+                name: self.name.clone(),
+            },
+        )
+        .await?;
+        let name = match wire::receive_limit(recv, 4096).await? {
+            Frame::Authorized { name } => {
+                self.authorized(peer).await?;
+                self.remember_name(peer, name.clone());
+                return Ok(name);
+            }
+            Frame::Ack => {
+                self.send_proof(send, recv).await?;
+                match wire::receive_limit(recv, 4096).await? {
+                    Frame::Authorized { name } => name,
+                    _ => {
+                        return Err(Kind::Authentication
+                            .error("mesh peer: membership authorization denied"));
+                    }
+                }
+            }
             _ => return Err(protocol("membership negotiation expected")),
-        }
-        self.send_proof(send, recv).await?;
-        if !matches!(wire::receive_limit(recv, 4096).await?, Frame::Authorized) {
-            return Err(Kind::Authentication.error("mesh peer: membership authorization denied"));
-        }
+        };
         self.receive_proof(send, recv).await?;
         self.authorized(peer).await?;
-        wire::send(send, Frame::Authorized).await
+        wire::send(
+            send,
+            Frame::Authorized {
+                name: self.name.clone(),
+            },
+        )
+        .await?;
+        self.remember_name(peer, name.clone());
+        Ok(name)
     }
     async fn handshake_server(
         &self,
@@ -485,14 +534,29 @@ impl Peer {
         }
         if current.head == head {
             self.authorized(peer).await?;
-            return wire::send(send, Frame::Authorized).await;
+            return wire::send(
+                send,
+                Frame::Authorized {
+                    name: self.name.clone(),
+                },
+            )
+            .await;
         }
         wire::send(send, Frame::Ack).await?;
         self.receive_proof(send, recv).await?;
         self.authorized(peer).await?;
-        wire::send(send, Frame::Authorized).await?;
+        wire::send(
+            send,
+            Frame::Authorized {
+                name: self.name.clone(),
+            },
+        )
+        .await?;
         self.send_proof(send, recv).await?;
-        if !matches!(wire::receive_limit(recv, 4096).await?, Frame::Authorized) {
+        if !matches!(
+            wire::receive_limit(recv, 4096).await?,
+            Frame::Authorized { .. }
+        ) {
             return Err(
                 Kind::Authentication.error("mesh peer: peer did not authorize this endpoint")
             );
@@ -500,10 +564,29 @@ impl Peer {
         Ok(())
     }
 
-    pub(crate) async fn check_transport(self: &Arc<Self>, peer: &str) -> Result<()> {
-        let link = self.connect(peer).await?;
-        drop(link);
+    async fn finish_check(send: &mut SendStream, recv: &mut RecvStream) -> Result<()> {
+        send.finish()
+            .map_err(|_| protocol("could not finish peer check"))?;
+        tokio::time::timeout(wire::WAIT, recv.read_to_end(0))
+            .await
+            .map_err(|_| Kind::Timeout.error("peer check did not finish"))?
+            .map_err(|error| match error {
+                iroh::endpoint::ReadToEndError::Read(error) => Kind::read(error),
+                iroh::endpoint::ReadToEndError::TooLong => {
+                    protocol("unexpected data after peer check")
+                }
+            })?;
         Ok(())
+    }
+
+    pub(crate) async fn check_transport(self: &Arc<Self>, peer: &str) -> Result<Option<String>> {
+        let link = self.connect(peer).await?;
+        let (mut send, mut recv) = link.connection.open_bi().await.map_err(Kind::connection)?;
+        let name = self
+            .handshake_with_purpose(&mut send, &mut recv, peer, wire::Purpose::Check)
+            .await?;
+        Self::finish_check(&mut send, &mut recv).await?;
+        Ok(name)
     }
     async fn connect(self: &Arc<Self>, peer: &str) -> Result<Arc<Connected>> {
         self.connect_with_routes(
@@ -698,14 +781,23 @@ impl Peer {
                 .map_err(|_| Kind::Capacity.error("mesh handshake capacity reached"))?
                 .map_err(|_| Kind::Cancelled.error("mesh peer: endpoint closing"))?;
             match wire::receive_limit(&mut recv, 16 * 1024).await? {
-                Frame::Hello { version: 2, head } => {
+                Frame::Hello {
+                    head,
+                    purpose,
+                    name,
+                } => {
                     tokio::time::timeout(
                         Duration::from_secs(300),
                         self.handshake_server(&mut send, &mut recv, &remote, &head),
                     )
                     .await
                     .map_err(|_| Kind::Timeout.error("membership handshake timed out"))??;
+                    self.remember_name(&remote, name);
                     drop(handshake);
+                    if purpose == wire::Purpose::Check {
+                        Self::finish_check(&mut send, &mut recv).await?;
+                        return Ok(());
+                    }
                     let mut control = Control::new(send, recv);
                     let begin = tokio::time::timeout(wire::WAIT, control.receive())
                         .await
@@ -749,7 +841,6 @@ impl Peer {
                     )
                     .await
                 }
-                Frame::Hello { .. } => Err(Kind::Version.error("unsupported mesh version")),
                 _ => Err(protocol("unsupported mesh stream")),
             }
         }
@@ -1007,6 +1098,151 @@ impl Peer {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[ignore = "requires native loopback UDP"]
+    async fn authenticated_checks_exchange_names_without_waiting_for_cache_or_jobs() {
+        use crate::storage::sync::Replica;
+        use std::os::unix::fs::PermissionsExt;
+        let fixtures: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/mesh-membership-v1.json"))
+                .unwrap();
+        for different_heads in [false, true] {
+            let mut peers = Vec::new();
+            let mut dispatchers = Vec::new();
+            let mut directories = Vec::new();
+            for seed in [1u8, 2] {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let replica = Replica::open_private_mesh(&dir.path().join("store.db"))
+                    .await
+                    .unwrap();
+                replica
+                    .mesh_create_identity("https://mesh.example.test")
+                    .await
+                    .unwrap();
+                let database = libsql::Builder::new_local(dir.path().join("store.db"))
+                    .build()
+                    .await
+                    .unwrap();
+                database
+                    .connect()
+                    .unwrap()
+                    .execute("UPDATE mesh_identity SET secret=?", [vec![seed; 32]])
+                    .await
+                    .unwrap();
+                drop(database);
+                replica
+                    .mesh_pin_receipt_key(
+                        &iroh::SecretKey::from_bytes(&[9; 32]).public().to_string(),
+                    )
+                    .await
+                    .unwrap();
+                let count = if different_heads && seed == 1 { 2 } else { 3 };
+                for vector in &fixtures[..count] {
+                    let event = serde_json::from_value(vector["accepted"].clone()).unwrap();
+                    replica.mesh_accept_event(&event).await.unwrap();
+                }
+                let state = replica.mesh_membership(None).await.unwrap().unwrap();
+                replica.mesh_enable(&state.head).await.unwrap();
+                let identity = replica.mesh_identity().await.unwrap().unwrap();
+                let (store, mut requests) = store::channel();
+                dispatchers.push(tokio::spawn(async move {
+                    let mut deferred_names = Vec::new();
+                    while let Some(request) = requests.recv().await {
+                        let reply = match request.step {
+                            Step::Membership(head) => replica
+                                .mesh_membership(head.as_deref())
+                                .await
+                                .map(Value::Membership),
+                            Step::Authorize(peer) => {
+                                replica.mesh_authorize(&peer).await.map(|()| Value::Done)
+                            }
+                            Step::History(after) => {
+                                replica.mesh_history(after).await.map(Value::History)
+                            }
+                            Step::KnownEvent(hash) => {
+                                replica.mesh_known_event(&hash).await.map(Value::KnownEvent)
+                            }
+                            Step::Accept(event) => {
+                                replica.mesh_accept_event(&event).await.map(Value::Accepted)
+                            }
+                            Step::CacheName { peer, name } => {
+                                // No cache acknowledgement or persistence until after the check.
+                                deferred_names.push((peer, name, request.reply));
+                                continue;
+                            }
+                            Step::Names => {
+                                for (peer, name, reply) in deferred_names.drain(..) {
+                                    let result = replica
+                                        .mesh_cache_name(&peer, &name)
+                                        .await
+                                        .map(|()| Value::Done);
+                                    let _ = reply.send(result);
+                                }
+                                replica.mesh_names().await.map(Value::Names)
+                            }
+                            _ => panic!("status check must not access records or register a job"),
+                        };
+                        let _ = request.reply.send(reply);
+                    }
+                }));
+                let mut peer = Peer::bind(store, identity, state).await.unwrap();
+                // Deterministic distinct labels exercise real exchange rather than this host's default.
+                Arc::get_mut(&mut peer).unwrap().name = Some(format!("account{seed}@test"));
+                if let Some(discovery) = &peer.discovery {
+                    discovery.stop();
+                }
+                directories.push(dir);
+                peers.push(peer);
+            }
+            let listener = peers[0].clone();
+            let listener = tokio::spawn(async move {
+                listener.listen().await;
+            });
+            let address = peers[0]
+                .endpoint
+                .bound_sockets()
+                .into_iter()
+                .find(|a| a.is_ipv4())
+                .unwrap();
+            peers[1].lookup.set_endpoint_info(
+                EndpointAddr::new(peers[0].endpoint.id())
+                    .with_ip_addr((std::net::Ipv4Addr::LOCALHOST, address.port()).into()),
+            );
+            let name = tokio::time::timeout(
+                Duration::from_secs(10),
+                peers[1].check_transport(&peers[0].local),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(name.as_deref(), Some("account1@test"));
+            for index in 0..2 {
+                let other = 1 - index;
+                let Value::Names(names) = peers[index].store.step(Step::Names).await.unwrap()
+                else {
+                    panic!("names expected")
+                };
+                assert_eq!(
+                    names[&peers[other].local],
+                    format!("account{}@test", other + 1)
+                );
+                assert!(peers[index].runs.lock().unwrap().is_empty());
+            }
+            for peer in &peers {
+                peer.shutdown().await.unwrap();
+            }
+            listener.abort();
+            let _ = listener.await;
+            for task in dispatchers {
+                task.abort();
+                let _ = task.await;
+            }
+            drop(directories);
+        }
+    }
+
     use super::*;
     #[tokio::test]
     #[ignore = "requires native loopback UDP"]
@@ -1020,6 +1256,7 @@ mod tests {
         let dispatcher = tokio::spawn(async move {
             while let Some(job) = jobs.recv().await {
                 let result = match job.step {
+                    Step::CacheName { .. } => Ok(Value::Done),
                     Step::Membership(None) => Ok(Value::Membership(Some(state.clone()))),
                     Step::Authorize(peer) => {
                         if state.members.contains(&peer) {
@@ -1084,8 +1321,9 @@ mod tests {
                 wire::send(
                     &mut send,
                     Frame::Hello {
-                        version: 2,
                         head: membership.head.clone(),
+                        purpose: wire::Purpose::Sync,
+                        name: None,
                     },
                 )
                 .await
@@ -1107,33 +1345,11 @@ mod tests {
                         wire::receive_limit(&mut recv, crate::sync::protocol::MAX_FRAME)
                             .await
                             .unwrap(),
-                        Frame::Authorized
+                        Frame::Authorized { .. }
                     ));
                 } else {
                     assert_eq!(Kind::of(&outcome.err().unwrap()), Kind::Authentication);
                 }
-            })
-            .await
-            .unwrap();
-            // A transport probe authenticates the endpoint but opens no record or
-            // membership stream, even when the endpoint is not a mesh member.
-            let address = remote
-                .bound_sockets()
-                .into_iter()
-                .find(|s| s.is_ipv4())
-                .unwrap();
-            peer.lookup
-                .set_endpoint_info(EndpointAddr::new(remote.id()).with_ip_addr(address));
-            tokio::time::timeout(Duration::from_secs(5), async {
-                let remote_id = remote.id().to_string();
-                let (probe, ()) = tokio::join!(peer.check_transport(&remote_id), async {
-                    let connection = remote.accept().await.unwrap().await.unwrap();
-                    assert!(
-                        connection.accept_bi().await.is_err(),
-                        "probe must not open application streams"
-                    );
-                });
-                probe.unwrap();
             })
             .await
             .unwrap();
@@ -1142,5 +1358,107 @@ mod tests {
         peer.shutdown().await.unwrap();
         dispatcher.abort();
         let _ = dispatcher.await;
+    }
+}
+
+#[cfg(test)]
+mod check_completion_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires native loopback UDP"]
+    async fn typed_check_shutdown_failures_keep_their_categories() {
+        for (reset, expected) in [
+            (Some(Kind::Cancelled), Kind::Cancelled),
+            (Some(Kind::Authentication), Kind::Authentication),
+            (Some(Kind::Version), Kind::Version),
+            (None, Kind::Protocol),
+        ] {
+            let fixtures: Vec<serde_json::Value> =
+                serde_json::from_str(include_str!("../../tests/fixtures/mesh-membership-v1.json"))
+                    .unwrap();
+            let membership: Membership =
+                serde_json::from_value(fixtures[2]["state"].clone()).unwrap();
+            let state = membership.clone();
+            let (store, mut requests) = store::channel();
+            let dispatcher = tokio::spawn(async move {
+                while let Some(request) = requests.recv().await {
+                    let value = match request.step {
+                        Step::Membership(None) => Value::Membership(Some(state.clone())),
+                        Step::Authorize(_) | Step::CacheName { .. } => Value::Done,
+                        _ => panic!("no record work is permitted"),
+                    };
+                    let _ = request.reply.send(Ok(value));
+                }
+            });
+            let peer = Peer::bind(
+                store,
+                Identity {
+                    key: iroh::SecretKey::from_bytes(&[1; 32]),
+                    service: "http://127.0.0.1:1".into(),
+                    receipt_key: Some(membership.receipt_key.clone()),
+                    head: Some(membership.head.clone()),
+                    enabled: true,
+                    pending_leave: false,
+                    conflict: false,
+                },
+                membership,
+            )
+            .await
+            .unwrap();
+            let remote = Endpoint::builder(presets::Minimal)
+                .secret_key(iroh::SecretKey::from_bytes(&[2; 32]))
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")
+                .unwrap()
+                .clear_address_lookup()
+                .relay_mode(RelayMode::Disabled)
+                .alpns(vec![ALPN.to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            peer.lookup.set_endpoint_info(
+                EndpointAddr::new(remote.id()).with_ip_addr(remote.bound_sockets()[0]),
+            );
+            let remote_id = remote.id().to_string();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let connection = remote.accept().await.unwrap().await.unwrap();
+                let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+                assert!(matches!(
+                    wire::receive_limit(&mut recv, 4096).await.unwrap(),
+                    Frame::Hello {
+                        purpose: wire::Purpose::Check,
+                        ..
+                    }
+                ));
+                wire::send(&mut send, Frame::Authorized { name: None })
+                    .await
+                    .unwrap();
+                recv.read_to_end(0).await.unwrap();
+                if let Some(kind) = reset {
+                    send.reset(kind.code().into()).unwrap();
+                } else {
+                    send.write_all(b"unexpected").await.unwrap();
+                    send.finish().unwrap();
+                }
+                let _ = stopped.await;
+                remote.close().await;
+            });
+            let error =
+                tokio::time::timeout(Duration::from_secs(5), peer.check_transport(&remote_id))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+            let _ = stop.send(());
+            server.await.unwrap();
+            peer.shutdown().await.unwrap();
+            dispatcher.abort();
+            let _ = dispatcher.await;
+            assert_eq!(
+                Kind::of(&error),
+                expected,
+                "typed remote reset was rewritten: {error}"
+            );
+        }
     }
 }

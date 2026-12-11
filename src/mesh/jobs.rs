@@ -109,6 +109,9 @@ pub struct Failure {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub names: crate::mesh::names::Names,
+
     pub run: String,
     pub cohort: Vec<String>,
     pub collected: Vec<String>,
