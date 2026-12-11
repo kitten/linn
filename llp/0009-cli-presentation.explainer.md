@@ -78,10 +78,13 @@ to date. Partial results retain connection warnings and repair/retry diagnostics
 Plain sync summaries and progress retain their existing detailed format.
 
 Human sync status presents transport, relay and discovery on separate labelled
-lines and places peer status before complete peer IDs. Across human command
-output, progress and diagnostics, put peer IDs last in parentheses after the
-status, action, reason and recovery advice. Keep full IDs copyable; do not
-shorten them. For a connection involving two peers, label source and target
+lines and places peer status before complete peer IDs. Keep full IDs in status
+rows and standalone outcomes/diagnostics, placing them last in parentheses after
+the status, action, reason and recovery advice. Omit repeated full IDs from human
+checked-peer progress when a usable display name is available; retain the name's
+collision suffix. Unknown names fall back to the full ID. The human status heading
+omits the local ID only when its member row below includes it. Keep retained IDs
+copyable and never shorten them. For a connection involving two peers, label source and target
 inside a trailing parenthesis. Plain status retains its
 compact line and ID-first peer format. A human close confirmation identifies
 successful closure and labels the returned ID as the close record, not the
@@ -94,7 +97,11 @@ formatter across status, checked-peer progress and sync diagnostics. Display
 and copyable. Unknown or unusable names fall back to IDs. Plain status retains its
 ID-first format with the name alongside it. Optional `names` maps add metadata to
 JSON without changing identity fields. Checked reachability denotes authenticated
-membership at check time, not proof of successful synchronization.
+membership at check time, not proof of successful synchronization. Checked-peer
+progress uses the same name-first row format as human status, without nesting a
+named reference inside another pair of parentheses. Plain output and JSON retain
+full identity fields. Name discovery and caching are automatic; help and status
+do not present refreshing names as a user task.
 
 Raw export bytes remain unchanged. Invitation tokens remain
 unstyled, with a heading only in human presentation. Safety notices and essential

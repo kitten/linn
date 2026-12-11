@@ -48,7 +48,7 @@ enum Command {
     SyncStatus {
         #[arg(
             long,
-            help = "Authenticate peers and refresh names (up to ten seconds; no records exchanged)"
+            help = "Check authenticated peer connections (up to ten seconds; no records exchanged)"
         )]
         check: bool,
     },

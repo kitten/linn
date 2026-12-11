@@ -152,7 +152,9 @@ in presentation without replacing any identity field. Unique names display as
 `agent@macbook`; duplicate names display as `agent@macbook (A3F9)`, using an
 uppercase endpoint prefix of at least four characters, extended only to resolve
 prefix collisions. Groups use the known membership, independent of output
-filtering. Keep full endpoint IDs copyable and use them for revocation. Names
+filtering. Keep full endpoint IDs copyable in status rows, standalone results and
+plain/JSON output, and use them for revocation. Human live progress can omit a
+redundant full ID when a usable display name identifies the peer. Names
 never enter original envelopes, exports or mDNS advertisements.
 
 ## XDG locations and account context

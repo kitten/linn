@@ -256,19 +256,7 @@ impl ProgressRenderer {
             ),
             crate::mesh::status::Progress::Checked(probe) => (
                 self.phase.unwrap_or(0).wrapping_add(1),
-                if self.interactive {
-                    format!(
-                        "{} ({})",
-                        sentence_case(&probe.result.to_string()),
-                        crate::mesh::names::reference(&probe.peer, &probe.names)
-                    )
-                } else {
-                    format!(
-                        "{}: {}",
-                        crate::mesh::names::reference(&probe.peer, &probe.names),
-                        probe.result
-                    )
-                },
+                checked_peer_text(super::presentation::Style(self.interactive), probe),
             ),
         };
         self.message = Some((phase, line.clone()));
@@ -827,6 +815,7 @@ fn named_peer_text(
     reachability: &str,
     local: bool,
     names: &crate::mesh::names::Names,
+    show_named_id: bool,
 ) -> String {
     let Some(name) = crate::mesh::names::label(peer, names) else {
         return peer_text(style, peer, reachability, local);
@@ -837,12 +826,53 @@ fn named_peer_text(
         } else {
             sentence_case(reachability)
         };
-        format!("  {name}: {state} ({})", style.quiet(peer))
+        if show_named_id {
+            format!("  {name}: {state} ({})", style.quiet(peer))
+        } else {
+            format!("  {name}: {state}")
+        }
     } else {
         format!(
             "  {peer}: {name}; {}",
             if local { "this store" } else { reachability }
         )
+    }
+}
+
+fn checked_peer_text(
+    style: super::presentation::Style,
+    probe: &crate::mesh::status::Probe,
+) -> String {
+    let line = named_peer_text(
+        style,
+        &probe.peer,
+        &probe.result.to_string(),
+        false,
+        &probe.names,
+        false,
+    );
+    line.strip_prefix("  ").unwrap_or(&line).to_owned()
+}
+
+fn local_peer_heading(
+    style: super::presentation::Style,
+    peer: &str,
+    names: &crate::mesh::names::Names,
+    listed: bool,
+) -> String {
+    let name = crate::mesh::names::label(peer, names);
+    if style.0 && listed {
+        return name.map_or_else(|| "This store".into(), |name| format!("This store: {name}"));
+    }
+    if style.0 {
+        let identity = name.map_or_else(
+            || style.quiet(peer).into_owned(),
+            |name| format!("{name} ({})", style.quiet(peer)),
+        );
+        format!("This store: {identity}")
+    } else {
+        let suffix = name.map_or_else(String::new, |name| format!(" ({name})"));
+        format!("This store's peer ID: {peer}{suffix}")
     }
 }
 
@@ -916,17 +946,12 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
             if let Some(endpoint) = status.endpoint {
                 println!(
                     "{}",
-                    if style.0 {
-                        format!(
-                            "This store: {}",
-                            style.quiet(&crate::mesh::names::reference(&endpoint, &status.names))
-                        )
-                    } else {
-                        format!(
-                            "This store's peer ID: {}",
-                            crate::mesh::names::reference(&endpoint, &status.names)
-                        )
-                    }
+                    local_peer_heading(
+                        style,
+                        &endpoint,
+                        &status.names,
+                        status.members.contains(&endpoint)
+                    )
                 );
                 if let Some(service) = status.service {
                     println!("{} {service}", style.title("Mesh service:"));
@@ -1008,7 +1033,8 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                             &member,
                             &reachability,
                             member == endpoint,
-                            &status.names
+                            &status.names,
+                            true,
                         )
                     );
                 }
@@ -1070,17 +1096,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
             if let Some(endpoint) = status.endpoint {
                 println!(
                     "{}",
-                    if style.0 {
-                        format!(
-                            "This store: {}",
-                            style.quiet(&crate::mesh::names::reference(&endpoint, &status.names))
-                        )
-                    } else {
-                        format!(
-                            "This store's peer ID: {}",
-                            crate::mesh::names::reference(&endpoint, &status.names)
-                        )
-                    }
+                    local_peer_heading(style, &endpoint, &status.names, false)
                 );
             }
             if let Some(head) = status.head
@@ -1099,6 +1115,56 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn checked_progress_omits_redundant_ids_only_for_named_human_peers() {
+        use super::super::presentation::Style;
+        use crate::mesh::{
+            names::Names,
+            status::{Probe, Reachability},
+        };
+        let id = format!("a3f9{}", "0".repeat(60));
+        let other = format!("b123{}", "0".repeat(60));
+        let mut probe = Probe {
+            peer: id.clone(),
+            result: Reachability::Reachable,
+            names: Names::from([
+                (id.clone(), "agent@macbook".into()),
+                (other, "agent@macbook".into()),
+            ]),
+        };
+        assert_eq!(
+            checked_peer_text(Style(true), &probe),
+            "agent@macbook (A3F9): Reachable (membership authenticated)"
+        );
+        let plain = checked_peer_text(Style(false), &probe);
+        assert!(plain.starts_with(&format!("{id}:")));
+        assert!(plain.contains("agent@macbook (A3F9)"));
+        probe.names.clear();
+        assert!(checked_peer_text(Style(true), &probe).contains(&id));
+    }
+
+    #[test]
+    fn local_heading_keeps_ids_when_no_member_row_will_show_them() {
+        use super::super::presentation::Style;
+        use crate::mesh::names::Names;
+        let id = "a".repeat(64);
+        let names = Names::from([(id.clone(), "agent@macbook".into())]);
+        assert_eq!(
+            local_peer_heading(Style(true), &id, &names, true),
+            "This store: agent@macbook"
+        );
+        assert!(local_peer_heading(Style(true), &id, &names, false).contains(&id));
+        assert!(
+            local_peer_heading(Style(false), &id, &names, true)
+                .starts_with(&format!("This store's peer ID: {id}"))
+        );
+        assert_eq!(
+            local_peer_heading(Style(true), &id, &Names::new(), true),
+            "This store"
+        );
+        assert!(local_peer_heading(Style(true), &id, &Names::new(), false).contains(&id));
+    }
+
+    #[test]
     fn named_peers_keep_full_ids_and_plain_id_first_layout() {
         let a = format!("a3f9{}", "0".repeat(60));
         let b = format!("b123{}", "0".repeat(60));
@@ -1112,6 +1178,7 @@ mod tests {
             "reachable",
             false,
             &names,
+            true,
         );
         assert!(human.contains("agent@macbook (A3F9)"));
         assert!(human.contains(&a));
@@ -1121,6 +1188,7 @@ mod tests {
             "reachable",
             false,
             &names,
+            true,
         );
         assert!(plain.starts_with(&format!("  {a}:")));
         assert!(plain.contains("agent@macbook (A3F9)"));
@@ -1130,7 +1198,8 @@ mod tests {
                 &a,
                 "reachable",
                 false,
-                &Default::default()
+                &Default::default(),
+                true,
             ),
             peer_text(
                 super::super::presentation::Style(false),
