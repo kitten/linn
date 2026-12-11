@@ -1268,7 +1268,9 @@ other transfers. Preserve verified tombstone buffers when the same tombstone
 is committed by another transfer. An advertised hashless entry alone does not
 verify incoming bytes: erase its unvalidated response bytes, drain the remaining
 bounded frame without retaining its contents, then resolve it to the already
-committed local tombstone. Check tombstone shape before retaining decoded items
+committed local tombstone. An interrupted drain remains incomplete reception;
+cleanup reports cancellation rather than a protocol error and preserves the
+original transfer failure. Check tombstone shape before retaining decoded items
 or encoding outgoing tombstones. Source-operation cancellation uses a distinct
 invalidation reason from forget and remains a cancellation, not an authentication
 failure or a claim that a local forget occurred.

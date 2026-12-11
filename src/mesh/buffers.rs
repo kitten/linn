@@ -178,7 +178,7 @@ impl Body {
     pub(crate) fn take(&self) -> Result<Item> {
         self.with(|payload| match std::mem::replace(payload, Payload::Empty) {
             Payload::Item(item) => Ok(item),
-            Payload::Receiving(_) => {
+            Payload::Receiving(_) | Payload::Discarding => {
                 Err(Kind::Cancelled.error("response was incomplete before cleanup"))
             }
             _ => Err(Kind::Protocol.error("decoded original expected")),
@@ -197,6 +197,25 @@ mod tests {
             body_hash: None,
         }
     }
+    #[test]
+    fn unfinished_tombstone_drain_is_cleanup_cancellation() {
+        let buffers = Buffers::default();
+        let body = buffers
+            .receive(
+                buffers.epoch(),
+                Entry {
+                    id: "a".into(),
+                    hash: None,
+                },
+            )
+            .unwrap();
+        buffers.forget_committed("a");
+        assert!(!body.complete());
+        let error = body.take().unwrap_err();
+        assert!(matches!(error, crate::error::Error::Mesh(failure)
+            if failure.kind == Kind::Cancelled && !failure.local));
+    }
+
     #[tokio::test]
     async fn replicated_forget_preserves_concurrent_tombstone_transfers() {
         let buffers = Buffers::default();

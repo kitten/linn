@@ -480,6 +480,18 @@ mod tests {
             body_hash: None,
         });
         filling.push(complete);
+        let draining = handle
+            .buffers
+            .receive(
+                handle.buffers.epoch(),
+                Entry {
+                    id: "draining".into(),
+                    hash: None,
+                },
+            )
+            .unwrap();
+        filling.push(draining);
+        handle.buffers.forget_committed("draining");
         filling.push(
             handle
                 .buffers
@@ -509,7 +521,12 @@ mod tests {
             panic!("group must precede publication")
         };
         assert_eq!(items[0].take().unwrap().id, "valid");
-        assert!(items[1].take().is_err());
+        for body in &items[1..] {
+            assert!(
+                matches!(body.take().unwrap_err(), crate::error::Error::Mesh(error)
+                if error.kind == super::super::failure::Kind::Cancelled && !error.local)
+            );
+        }
         let publication = jobs.recv().await.unwrap();
         assert!(matches!(publication.step, Step::Finish(None)));
         assert!(publication.reply.is_closed());
