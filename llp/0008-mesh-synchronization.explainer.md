@@ -144,8 +144,10 @@ Persist the last valid name per endpoint in the coordinator's durable storage,
 writing changed values only. Disconnections do not expire names. Revocation
 removes them, and snapshots include only the requesting device's current members.
 Invitation readers neither publish nor receive names. Return a bounded `names`
-lookup on the first page even when the head matches; later pages omit it. These
-labels are service-visible display metadata, not signed membership facts or
+lookup on the first page even when the head matches; later pages omit it. Read
+name keys in batches of at most 128 within the same transaction, including at
+the 256-member mesh limit. These labels are service-visible display metadata,
+not signed membership facts or
 identity evidence. Do not change event/receipt signatures or Iroh relay frames.
 
 Keep `/v1/history` request and response shapes unchanged. Native device refreshes

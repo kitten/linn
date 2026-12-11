@@ -4,13 +4,16 @@ import { readState, writeState, deleteState } from "../src/state.ts";
 import { ControlPlane, migrateDerivedIndexes } from "../src/control.ts";
 import { MAX_EVENT_BYTES, type Membership } from "../src/membership.ts";
 
-// Enforce the real per-value ceiling while exercising transactional migration.
+// Enforce documented storage bounds while exercising transactions and migration.
 class Storage {
   values = new Map<string, unknown>();
   transactions = 0;
   failAt = Infinity;
   async get<T>(key: string | string[]): Promise<T | Map<string, T> | undefined> {
-    if (Array.isArray(key)) return new Map(key.filter((k) => this.values.has(k)).map((k) => [k, structuredClone(this.values.get(k)) as T]));
+    if (Array.isArray(key)) {
+      assert.ok(key.length <= 128, "storage get supports at most 128 keys per call");
+      return new Map(key.filter((k) => this.values.has(k)).map((k) => [k, structuredClone(this.values.get(k)) as T]));
+    }
     return structuredClone(this.values.get(key)) as T | undefined;
   }
   async put(key: string, value: unknown) {
@@ -221,4 +224,34 @@ test("read authorization must still be unexpired when its storage transaction st
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { error: "read authorization expired" });
   } finally { Date.now = clock; }
+});
+
+
+test("name snapshots preserve every member across the storage batch boundary", async () => {
+  const { canonical, READ_DOMAIN, sign } = await import("../src/membership.ts");
+  const { hex } = await import("../src/protocol.ts");
+  const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+  const key = hex(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+  const service = "https://mesh.example";
+  const head = "4".repeat(64);
+  for (const count of [128, 129, 256]) {
+    const store = new Storage();
+    const plane = new ControlPlane({ storage: store.storage(),
+      blockConcurrencyWhile: <T>(fn: () => Promise<T>) => fn() } as unknown as DurableObjectState);
+    assert.equal((await plane.fetch(new Request(`${service}/v1/service`))).status, 200);
+    const members = [key, ...Array.from({ length: count - 1 }, (_, i) => i.toString(16).padStart(64, "0"))];
+    await writeState(store.tx(), { ...state(head), members });
+    store.values.set(`member:${key}`, "root");
+    store.values.set("root:root", head);
+    const expected = Object.fromEntries(members.map((member, i) => [member, `agent${i}@host`]));
+    for (const [member, name] of Object.entries(expected)) store.values.set(`name:${member}`, name);
+    const request = { version: 2, service, key, expires: Math.floor(Date.now() / 1000) + 60,
+      nonce: "1".repeat(64), after: null, invitation: null, name: "renamed@host" };
+    const response = await plane.fetch(new Request(`${service}/v2/history`, { method: "POST",
+      headers: { "x-linn-known-head": head },
+      body: canonical({ request, signature: await sign(pair.privateKey, READ_DOMAIN, request) }) }));
+    assert.equal(response.status, 200, await response.clone().text());
+    expected[key] = "renamed@host";
+    assert.deepEqual(await response.json(), { version: 2, head, events: [], after: null, more: false, names: expected });
+  }
 });

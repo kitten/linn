@@ -209,11 +209,15 @@ export class ControlPlane {
           const previous = await tx.get<string>(`name:${publicKey}`);
           if (previous !== auth.name) await tx.put(`name:${publicKey}`, auth.name);
         }
-        const names = await tx.get<string>(state.members.map(member => `name:${member}`));
-        metadata.names = Object.fromEntries(state.members.flatMap(member => {
-          const name = names.get(`name:${member}`);
-          return validName(name) ? [[member, name]] : [];
-        }));
+        metadata.names = {};
+        for (let start = 0; start < state.members.length; start += 128) {
+          const members = state.members.slice(start, start + 128);
+          const names = await tx.get<string>(members.map(member => `name:${member}`));
+          for (const member of members) {
+            const name = names.get(`name:${member}`);
+            if (validName(name)) metadata.names[member] = name;
+          }
+        }
       }
       const knownHead = request.headers.get("x-linn-known-head");
       if (knownHead !== null) key(knownHead);
