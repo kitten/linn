@@ -784,7 +784,11 @@ fn empty_search_and_malformed_cursors_give_concise_next_steps() {
         assert!(output.stdout.is_empty());
         assert_eq!(
             output.stderr,
-            b"linn: invalid search cursor; run linn search again\n"
+            format!(
+                "linn: invalid search cursor; run linn --store '{}' search again\n",
+                db.display()
+            )
+            .as_bytes()
         );
     }
     for (args, expected) in [
@@ -922,4 +926,29 @@ async fn export_warning_uses_hash_instead_of_secret_like_record_id() {
     assert!(!warnings.contains(&fake));
     assert!(warnings.starts_with(&linn::storage::record::hash(fake.as_bytes())[..12]));
     let _ = cli(&db, &["daemon:stop"], None);
+}
+
+#[test]
+fn suggestions_quote_the_explicit_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("it's local.db");
+    for body in ["First entry.", "Second entry."] {
+        assert!(
+            cli(&db, &["add", "-", "--unscoped"], Some(body))
+                .status
+                .success()
+        );
+    }
+    let prefix = format!(
+        "linn --store '{}'",
+        db.display().to_string().replace('\'', "'\\''")
+    );
+    for (args, command) in [
+        (&["list", "--limit", "1"][..], "list --cursor "),
+        (&["sync:status"], "sync:pair"),
+    ] {
+        let output = cli(&db, args, None);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(&format!("{prefix} {command}")), "{text}");
+    }
 }

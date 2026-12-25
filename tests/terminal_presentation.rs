@@ -238,8 +238,8 @@ fn agent_pty_keeps_search_navigation_and_show_instructions_plain() {
             "generated ANSI in agent output: {text:?}"
         );
         assert!(!text.contains('\r'), "progress rewrite in agent output");
-        if cursor && let Some(start) = text.find("more: linn search:more ") {
-            let start = start + "more: linn search:more ".len();
+        if cursor && let Some(start) = text.find(" search:more s1.") {
+            let start = start + " search:more ".len();
             let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
             text.replace_range(start..end, "<cursor>");
         }
@@ -251,7 +251,10 @@ fn agent_pty_keeps_search_navigation_and_show_instructions_plain() {
         if args == ["search", "needle routing"] {
             assert!(expected.contains("[1] Sections"));
             assert!(expected.contains("    fetch "));
-            assert!(expected.contains("more: linn search:more <cursor>"));
+            assert!(expected.contains(&format!(
+                "more: linn --store '{}' search:more <cursor>",
+                db.display()
+            )));
         }
         if args == ["search", "\"needle routing missingunique879\""] {
             assert!(expected.contains("Near misses (not results):"));

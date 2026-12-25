@@ -363,6 +363,9 @@ pub async fn run() -> Result<i32> {
     let args = parse_args().await?;
     let closing = matches!(&args.command, Command::Close { .. });
     let style = presentation::current().out;
+    if let Some(store) = &args.store {
+        presentation::select_store(store);
+    }
     let path = paths::store_path(args.store)?;
     if matches!(args.command, Command::DaemonStatus | Command::DaemonStop) {
         let state =
@@ -578,8 +581,9 @@ pub async fn run() -> Result<i32> {
         {
             progress.finish();
             eprintln!(
-                "{} {e}",
-                presentation::current().err.error("Index damaged:")
+                "{} {}",
+                presentation::current().err.error("Index damaged:"),
+                recovery_message(&e)
             );
             return Ok(3);
         }
@@ -663,7 +667,10 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                 if let Some(token) = page.cursor {
                     outln!(
                         "{}",
-                        style.quiet(&format!("more: linn search:more {token}"))
+                        style.quiet(&format!(
+                            "more: {} search:more {token}",
+                            presentation::command()
+                        ))
                     );
                 } else {
                     outln!("{}", style.quiet("No more results for this search."));
@@ -784,7 +791,10 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                 if let Some(next) = next {
                     outln!(
                         "{}",
-                        style.quiet(&format!("Next: linn list --cursor {next}"))
+                        style.quiet(&format!(
+                            "Next: {} list --cursor {next}",
+                            presentation::command()
+                        ))
                     );
                 }
             }
@@ -892,7 +902,8 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
             if incomplete {
                 if json_output {
                     eprintln!(
-                        "Sync incomplete; accepted partial progress is durable. Inspect the JSON report for peer failures and retry with linn sync."
+                        "Sync incomplete; accepted partial progress is durable. Inspect the JSON report for peer failures and retry with {} sync.",
+                        presentation::command()
                     );
                 }
                 return Ok(2);
@@ -1013,9 +1024,35 @@ fn pointer_json(pointers: &[crate::storage::Pointer]) -> Vec<serde_json::Value> 
     pointers.iter().enumerate().map(|(i,p)|{json!({"n":i+1,"record":p.record,"label":p.label,"heading":p.heading,"excerpt":p.excerpt,"fetch":p.fetch,"matched":p.matched,"missing":p.missing})}).collect()
 }
 
+// Restrict substitutions to known instructions from application errors.
+// Never rewrite an arbitrary record ID, path or embedded diagnostic.
+fn recovery_message(error: &Error) -> String {
+    let message = error.to_string();
+    for instruction in [
+        "invalid search cursor; run linn search again",
+        "this store is not paired; use linn sync:pair or redeem an invitation",
+        "embedding index needs `linn index:rebuild` with this binary",
+        "index publication incomplete; run linn index:rebuild or linn sync",
+        "index publication incomplete; run linn index:rebuild",
+        "invalid sync inventory ordinal; run linn index:rebuild",
+        "lifecycle coverage mismatch; run linn index:rebuild",
+        "import publication failed; run linn index:rebuild:",
+        "incompatible daemon protocol/compatibility/schema/store; use a current Linn CLI, or run linn daemon:stop explicitly before switching versions",
+    ] {
+        if let Some(rest) = message.strip_prefix(instruction) {
+            return presentation::guidance(instruction) + rest;
+        }
+    }
+    message
+}
+
 /// Print a command failure using the same stderr policy as help and progress.
 pub fn report_error(error: &crate::error::Error) {
-    eprintln!("{} {error}", presentation::current().err.error("linn:"));
+    eprintln!(
+        "{} {}",
+        presentation::current().err.error("linn:"),
+        recovery_message(error)
+    );
 }
 
 #[cfg(test)]

@@ -1,6 +1,40 @@
 //! @ref LLP 0009#presentation-policy
 use std::{borrow::Cow, ffi::OsString, io::IsTerminal, sync::OnceLock};
 
+// Only the CLI knows whether the operator overrode store selection.
+// Like the stream policy this is fixed for the lifetime of this invocation.
+static COMMAND: OnceLock<String> = OnceLock::new();
+
+pub(super) fn select_store(path: &std::path::Path) {
+    let separator = if path.as_os_str().as_encoded_bytes().starts_with(b"-") { "=" } else { " " };
+    let _ = COMMAND.set(format!("linn --store{separator}{}", shell_path(path)));
+}
+
+pub(super) fn command() -> &'static str {
+    COMMAND.get().map(String::as_str).unwrap_or("linn")
+}
+
+fn shell_path(path: &std::path::Path) -> String {
+    if let Some(text) = path
+        .to_str()
+        .filter(|text| !text.chars().any(char::is_control))
+    {
+        return format!("'{}'", text.replace('\'', "'\\''"));
+    }
+    // Bash and zsh can represent even non-UTF8 Unix paths without emitting
+    // terminal controls, substituting a different file or splitting lines.
+    let mut quoted = String::from("$'");
+    for b in path.as_os_str().as_encoded_bytes() {
+        quoted.push_str(&format!("\\x{b:02x}"));
+    }
+    quoted.push('\'');
+    quoted
+}
+
+pub(super) fn guidance(text: &str) -> String {
+    text.replace("linn ", &format!("{} ", command()))
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Style(pub bool);
 impl Style {

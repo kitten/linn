@@ -1,3 +1,4 @@
+use super::presentation::guidance;
 use crate::{
     error::{Error, Result},
     mesh::pairing::{Command, Output},
@@ -76,7 +77,10 @@ impl PairArgs {
         );
         if enrolled {
             eprintln!(
-                "This store already belongs to a mesh. Pairing can invite another peer or merge meshes. For a copied store that must run alongside its original, use linn sync:reset-identity first; it removes local enrollment while preserving records and deletions."
+                "{}",
+                guidance(
+                    "This store already belongs to a mesh. Pairing can invite another peer or merge meshes. For a copied store that must run alongside its original, use linn sync:reset-identity first; it removes local enrollment while preserving records and deletions."
+                )
             );
         }
         if self.yes {
@@ -706,13 +710,19 @@ fn render_report(report: &crate::mesh::jobs::Report) -> Result<()> {
             use crate::mesh::failure::Kind;
             match failure.kind {
                 Kind::Publication => {
-                    eprintln!("Repair publication with linn index:rebuild before retrying.")
+                    eprintln!(
+                        "{}",
+                        guidance("Repair publication with linn index:rebuild before retrying.")
+                    )
                 }
                 Kind::Version => {
                     eprintln!("Use compatible Linn versions on both peers before retrying.")
                 }
                 Kind::Authentication | Kind::Conflict => eprintln!(
-                    "Inspect enrollment with linn sync:status; resolve the authorization or history conflict before retrying."
+                    "{}",
+                    guidance(
+                        "Inspect enrollment with linn sync:status; resolve the authorization or history conflict before retrying."
+                    )
                 ),
                 _ => (),
             }
@@ -720,9 +730,11 @@ fn render_report(report: &crate::mesh::jobs::Report) -> Result<()> {
         eprintln!(
             "{}",
             if style.0 {
-                "Changes kept. Retry with linn sync when peers are available."
+                guidance("Changes kept. Retry with linn sync when peers are available.")
             } else {
-                "Accepted partial progress is durable. Retry with linn sync when peers are available."
+                guidance(
+                    "Accepted partial progress is durable. Retry with linn sync when peers are available.",
+                )
             }
         );
     }
@@ -773,6 +785,7 @@ fn human_failure(failure: &crate::mesh::jobs::Failure) -> String {
         Kind::Authentication | Kind::Conflict => " Check enrollment with linn sync:status.",
         _ => "",
     };
+    let recovery = guidance(recovery);
     if failure.kind == Kind::Offline {
         format!("Unreachable peer ({})", failure.peer)
     } else {
@@ -935,7 +948,10 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
         ..
     } = &output
     {
-        eprintln!("Joined the mesh; initial sync failed: {error}. Retry with linn sync.");
+        eprintln!(
+            "Joined the mesh; initial sync failed: {error}. Retry with {} sync.",
+            super::presentation::command()
+        );
     }
     if json {
         outln!("{}", serde_json::to_string(&output)?);
@@ -1035,7 +1051,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 }
                 if status.pending_leave {
                     outln!(
-                        "{}", style.warning(if style.0 { "Leaving paused: sync is disabled locally. Retry with linn sync:leave when the service is available." } else { "Local transport disabled; remote revocation outstanding. Retry linn sync:leave when the service is available." })
+                        "{}", style.warning(&if style.0 { guidance("Leaving paused: sync is disabled locally. Retry with linn sync:leave when the service is available.") } else { guidance("Local transport disabled; remote revocation outstanding. Retry linn sync:leave when the service is available.") })
                     );
                 } else if !status.enabled {
                     outln!(
@@ -1094,10 +1110,10 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 if status.reachability.is_none() {
                     outln!(
                         "{}",
-                        style.quiet(if style.0 {
-                            "Check connections: linn sync:status --check"
+                        style.quiet(&if style.0 {
+                            guidance("Check connections: linn sync:status --check")
                         } else {
-                            "Use linn sync:status --check to check peer transport reachability."
+                            guidance("Use linn sync:status --check to check peer transport reachability.")
                         })
                     );
                 } else {
@@ -1106,7 +1122,10 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     );
                 }
             } else {
-                outln!("This store has not joined a mesh. Pair with linn sync:pair.");
+                outln!(
+                    "{}",
+                    guidance("This store has not joined a mesh. Pair with linn sync:pair.")
+                );
             }
         }
         Output::Changed {
@@ -1120,7 +1139,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 Change::Paired => {
                     outln!("{}", style.success(if style.0 { "Pairing complete" } else { "This store joined the mesh." }));
                     if initial_sync.is_none() && initial_sync_error.is_none() {
-                        outln!("Run linn sync to exchange records and deletions.");
+                        outln!("{}",guidance("Run linn sync to exchange records and deletions."));
                     }
                 }
                 Change::Revoked => outln!("{}", style.success(if style.0 { "Peer removed. Offline peers will learn this when they reconnect." } else { "Peer revoked from the mesh. Offline peers learn the revocation when they reconnect." })),
@@ -1131,7 +1150,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     );
                     if status.pending_leave {
                         outln!(
-                            "{}", style.warning(if style.0 { "Leaving paused. Retry with linn sync:leave when the service is available." } else { "Remote revocation is outstanding. Retry linn sync:leave when the service is available." })
+                            "{}", style.warning(&if style.0 { guidance("Leaving paused. Retry with linn sync:leave when the service is available.") } else { guidance("Remote revocation is outstanding. Retry linn sync:leave when the service is available.") })
                         );
                     } else {
                         outln!(
@@ -1142,8 +1161,8 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 }
                 Change::Cancelled => outln!("{}", style.success("Unused invitation cancelled.")),
                 Change::IdentityReset => {
-                    if style.0 { outln!("{}\nRecords and deletions kept. Pair again with linn sync:pair.", style.success("Identity reset")); }
-                    else { outln!("This store's identity and local enrollment were removed. Records and deletions were preserved. Enroll as a new peer with linn sync:pair."); }
+                    if style.0 { outln!("{}\nRecords and deletions kept. Pair again with {} sync:pair.", style.success("Identity reset"),super::presentation::command()); }
+                    else { outln!("{}",guidance("This store's identity and local enrollment were removed. Records and deletions were preserved. Enroll as a new peer with linn sync:pair.")); }
                 },
             }
             if let Some(endpoint) = status.endpoint {

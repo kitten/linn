@@ -71,6 +71,10 @@ Interactive prompt lines end explicitly on stderr after input and on error or
 cancellation; input echo is not evidence that stderr received a newline. Never
 attach a diagnostic or follow-up instruction to a partially written prompt.
 
+When invoked with an explicit store, include its shell-quoted path in
+pagination and local recovery commands. Keep instructions for a different
+installation independent of local paths.
+
 Human sync progress shows receiving/sharing phases without traversal rounds,
 levels or contact queues. Final peer totals exclude this store.
 Progress keeps sent/received change counts; completion shows applied/sent counts.
