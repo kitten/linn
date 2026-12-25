@@ -316,6 +316,45 @@ impl Store {
         self.prepare_pos().await.map(|_| ())
     }
     async fn prepare_pos(&mut self) -> Result<usize> {
+        self.publish_pos_with(None).await
+    }
+
+    // @ref LLP 0001#pos-publication
+    // Section replacement invalidates the old block IDs. Match surviving
+    // originals by record and byte span before those triggers remove the rows.
+    pub(crate) async fn sync_annotations(
+        &self,
+    ) -> Result<std::collections::HashMap<usize, Vec<u8>>> {
+        let blocks: std::collections::HashMap<_, _> = self
+            .rows
+            .values()
+            .map(|b| ((b.record.as_str(), b.start as i64, b.end as i64), b))
+            .collect();
+        let mut rows = self
+            .db
+            .query(
+                "SELECT s.record,s.start,s.end,p.body_hash,p.data FROM pos_relations p
+             JOIN sections s ON s.id=p.block AND s.record=p.record
+             WHERE p.identity=? AND s.start IS NOT NULL AND s.end IS NOT NULL",
+                [POS_IDENTITY],
+            )
+            .await?;
+        let mut saved = std::collections::HashMap::new();
+        while let Some(row) = rows.next().await? {
+            let record = row.get::<String>(0)?;
+            if let Some(block) = blocks.get(&(record.as_str(), row.get(1)?, row.get(2)?))
+                && block.hash == row.get::<String>(3)?
+            {
+                saved.insert(block.id, row.get(4)?);
+            }
+        }
+        Ok(saved)
+    }
+
+    pub(crate) async fn publish_pos_with(
+        &mut self,
+        mut saved: Option<std::collections::HashMap<usize, Vec<u8>>>,
+    ) -> Result<usize> {
         self.materialize_structure().await?;
         let mut prepared = Vec::new();
         let mut reused = 0;
@@ -326,17 +365,24 @@ impl Store {
         ).await?;
         for row in self.rows.values() {
             let source_units = units(&row.text);
-            existing.reset();
-            let mut previous = existing
-                .query(libsql::params![
-                    row.id as i64,
-                    row.record.clone(),
-                    row.hash.clone(),
-                    POS_IDENTITY
-                ])
-                .await?;
-            if let Some(previous) = previous.next().await? {
-                let data = previous.get::<Vec<u8>>(0)?;
+            let previous = if let Some(saved) = &mut saved {
+                saved.remove(&row.id)
+            } else {
+                existing.reset();
+                let mut rows = existing
+                    .query(libsql::params![
+                        row.id as i64,
+                        row.record.clone(),
+                        row.hash.clone(),
+                        POS_IDENTITY
+                    ])
+                    .await?;
+                rows.next()
+                    .await?
+                    .map(|r| r.get::<Vec<u8>>(0))
+                    .transpose()?
+            };
+            if let Some(data) = previous {
                 let annotations: Vec<(usize, usize, Vec<NominalRelation>)> =
                     serde_json::from_slice(&data)?;
                 if annotations.len() == source_units.len()
@@ -348,6 +394,9 @@ impl Store {
                             *start == row.start + base && *end == row.start + base + unit.len()
                         })
                 {
+                    if saved.is_some() {
+                        prepared.push((row.id, row.record.clone(), row.hash.clone(), data));
+                    }
                     reused += 1;
                     continue;
                 }

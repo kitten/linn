@@ -2310,9 +2310,12 @@ impl Store {
         }
     }
     pub async fn rebuild(&mut self) -> Result<()> {
+        self.reconstruct(false).await
+    }
+    async fn reconstruct(&mut self, reuse_pos: bool) -> Result<()> {
         let previous = self.begin_write_cache().await?;
         let tx = self.publication_transaction().await?;
-        let result = self.rebuild_inner().await;
+        let result = self.rebuild_inner(reuse_pos).await;
         let result = self.commit_publication(tx, result, false).await;
         let result = self.finish_write_cache(previous, result).await;
         self.write_outcome(result)
@@ -2368,7 +2371,7 @@ impl Store {
         }
         Ok(())
     }
-    async fn rebuild_inner(&mut self) -> Result<()> {
+    async fn rebuild_inner(&mut self, reuse_pos: bool) -> Result<()> {
         self.materialize_records().await?;
         self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
             .await?;
@@ -2392,6 +2395,11 @@ impl Store {
         }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
+        let annotations = if reuse_pos {
+            self.sync_annotations().await?
+        } else {
+            HashMap::new()
+        };
         tx.execute("DELETE FROM sections", ()).await?;
 
         tx.execute(
@@ -2470,7 +2478,7 @@ impl Store {
         self.navigation();
         self.persist_structure().await?;
         self.prepare_fallback_artifacts().await?;
-        self.publish_pos().await?;
+        self.publish_pos_with(Some(annotations)).await?;
         self.publish_catalog().await?;
         self.complete_publication().await
     }

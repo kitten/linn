@@ -667,8 +667,13 @@ record id, body hash, resource/mapping identity and every original unit boundary
 match. Recompute missing or incompatible rows, then atomically publish the new
 generation for all surviving rows under the source-version guard. Updating only
 the generation does not rebuild unchanged pair postings. No extra cache table
-or startup materialization is needed. A full rebuild that replaces the source
-rows still recomputes annotations; a forget need not retag surviving documents.
+or startup materialization is needed. During ordinary replica publication,
+carry compatible annotation bytes across section replacement inside the write
+transaction. Match record ID, body hash, annotation identity and exact block
+span before remapping to the new block ID. Check every source unit boundary
+again before reuse and repopulate pair postings under the new ID. Discard the
+temporary mapping with the publication. Explicit rebuild and legacy pending
+recovery recompute annotations. Forget need not retag surviving documents.
 Normal open neither tags the corpus nor loads a global POS map. Candidate reads
 require matching body, structural generation and exact resource/mapping identity.
 Resource or grammar changes require explicit rebuild, never silent query-time

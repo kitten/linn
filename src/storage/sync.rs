@@ -573,7 +573,7 @@ impl Replica {
             }
             let database = Builder::new_local(&self.path).build().await?;
             let mut store = Store::open_connection(database, self.db.clone(), true).await?;
-            store.rebuild().await?;
+            store.reconstruct(!force && !pending).await?;
         }
         let mut readers = if let Some(barrier) = &self.read_barrier {
             Some(barrier.write().await)
@@ -610,6 +610,63 @@ mod schema_tests {
             body_hash: Some(hash(b"Original bytes.")),
             envelope: Some(envelope),
         }
+    }
+
+    #[tokio::test]
+    async fn sync_remaps_unchanged_annotations_and_matches_a_full_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remap.db");
+        let records = ["b", "c", "d", "e"]
+            .into_iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id":id,"body":format!("Cache invalidation policy for document {id}.")
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut store = Store::build(&path, records).await.unwrap();
+        store.db.execute_batch(
+            "UPDATE pos_relations SET identity='stale' WHERE record='c';
+             UPDATE pos_relations SET body_hash='different' WHERE record='d';
+             UPDATE pos_relations SET data=CAST(json_set(CAST(data AS TEXT),'$[0][0]',999) AS BLOB) WHERE record='e';"
+        ).await.unwrap();
+        let earlier = item("a");
+        store
+            .records
+            .insert("a".into(), earlier.validate(None).unwrap().unwrap());
+        store.make_rows();
+        let saved = store.sync_annotations().await.unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.contains_key(&2) && saved.contains_key(&5));
+        drop(store);
+
+        async fn snapshot(
+            path: &Path,
+            ctx: &crate::storage::Context,
+        ) -> (Vec<Vec<u8>>, serde_json::Value) {
+            let mut store = Store::open(path).await.unwrap();
+            let mut rows = store
+                .db
+                .query("SELECT data FROM pos_relations ORDER BY block", ())
+                .await
+                .unwrap();
+            let mut data = Vec::new();
+            while let Some(row) = rows.next().await.unwrap() {
+                data.push(row.get(0).unwrap());
+            }
+            drop(rows);
+            let page = store.agent("cache invalidation policy", ctx).await.unwrap();
+            assert!(page.iter().any(|call| !call.cards.is_empty()));
+            (data, serde_json::to_value(page).unwrap())
+        }
+        let ctx = crate::storage::Context::default();
+        let replica = Replica::open(&path).await.unwrap();
+        replica.apply(&earlier, None).await.unwrap();
+        replica.finish().await.unwrap();
+        let synced = snapshot(&path, &ctx).await;
+        replica.rebuild().await.unwrap();
+        assert_eq!(synced, snapshot(&path, &ctx).await);
     }
 
     #[tokio::test]
