@@ -85,7 +85,7 @@ impl Store {
                 tx.rollback().await?;
                 return Ok(false);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
         let mut rows = tx.query(
             "SELECT count(*) FROM pos_relations p JOIN sections s ON s.id=p.block AND s.record=p.record JOIN records r ON r.id=p.record AND r.body_hash=p.body_hash WHERE p.identity=? AND p.generation=?",
