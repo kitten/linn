@@ -98,6 +98,15 @@ pub struct Item {
     pub body_hash: Option<String>,
 }
 impl Item {
+    fn staged(id: &str, bytes: &[u8]) -> Result<Self> {
+        let item: Self = serde_json::from_slice(bytes)?;
+        if item.id != id {
+            return Err(Error::Invalid(
+                "staged item ID does not match its inventory key".into(),
+            ));
+        }
+        Ok(item)
+    }
     pub(crate) fn validate(&self, scope: Option<&str>) -> Result<Option<Record>> {
         // Replication and restore must preserve legacy identifiers, including
         // embedded NULs. Empty IDs cannot advance the inventory cursor.
@@ -469,7 +478,7 @@ impl Replica {
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
         let mut rows = tx.query("SELECT item FROM sync_incoming WHERE id=? AND NOT EXISTS(SELECT 1 FROM tombstones WHERE id=?)", params![id,id]).await?;
         if let Some(row) = rows.next().await? {
-            let item: Item = serde_json::from_slice(&row.get::<Vec<u8>>(0)?)?;
+            let item = Item::staged(id, &row.get::<Vec<u8>>(0)?)?;
             let record = item.validate(None)?;
             if scope.is_some_and(|s| {
                 record.as_ref().is_some_and(|r| {
@@ -691,7 +700,7 @@ impl Replica {
             .transpose()?;
         drop(rows);
         if let Some(bytes) = staged {
-            let previous: Item = serde_json::from_slice(&bytes)?;
+            let previous = Item::staged(&item.id, &bytes)?;
             if previous.envelope.is_none() || previous.envelope_hash == item.envelope_hash {
                 return Ok(false);
             }
@@ -775,14 +784,17 @@ impl Replica {
         let mut additions = None;
         loop {
             let mut rows = tx
-                .query("SELECT item FROM sync_incoming ORDER BY id LIMIT 256", ())
+                .query(
+                    "SELECT item,id FROM sync_incoming ORDER BY id LIMIT 256",
+                    (),
+                )
                 .await?;
             let mut items = Vec::new();
             let mut bytes = 0;
             while let Some(row) = rows.next().await? {
                 let encoded = row.get::<Vec<u8>>(0)?;
                 bytes += encoded.len();
-                items.push(serde_json::from_slice::<Item>(&encoded)?);
+                items.push(Item::staged(&row.get::<String>(1)?, &encoded)?);
                 if bytes >= 4 * 1024 * 1024 {
                     break;
                 }
@@ -1992,6 +2004,37 @@ mod schema_tests {
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, end);
         r.rebuild().await.unwrap();
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, 0);
+    }
+
+    #[tokio::test]
+    async fn mismatched_staging_keys_stop_publication_before_erasure() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Replica::open(&dir.path().join("stage.db")).await.unwrap();
+        r.apply(&item("live"), None).await.unwrap();
+        r.finish().await.unwrap();
+        r.apply(&item("a"), None).await.unwrap();
+        r.db.execute(
+            "UPDATE sync_incoming SET item=? WHERE id='a'",
+            [serde_json::to_vec(&Item {
+                id: "live".into(),
+                envelope: None,
+                envelope_hash: None,
+                body_hash: None,
+            })
+            .unwrap()],
+        )
+        .await
+        .unwrap();
+        assert!(r.get("a", None).await.is_err());
+        assert!(r.finish().await.is_err());
+        assert!(
+            r.get("live", None)
+                .await
+                .unwrap()
+                .unwrap()
+                .envelope
+                .is_some()
+        );
     }
 
     #[tokio::test]

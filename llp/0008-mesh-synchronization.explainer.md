@@ -2431,6 +2431,8 @@ Explicit tombstone IDs can be exported with `--all-states --id` when no scope,
 kind or since filter is supplied. Other exports omit tombstones. Export is a
 snapshot, not ongoing deletion delivery; use sync for that purpose.
 
+Require a staged item to match its complete staging key before delivery,
+replacement or publication. Roll back on mismatch without discarding the queue.
 Preserve nonempty legacy IDs with embedded NULs in inventory, sync and
 bundle frames using JSON escaping. Match the complete ID, including for
 tombstones. An empty ID cannot advance an inventory cursor and is invalid.
