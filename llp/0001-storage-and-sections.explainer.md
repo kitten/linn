@@ -1038,6 +1038,8 @@ Check header coverage, owner, byte length and body hash against originals.
 Explicit integrity diagnostics also verify navigation counts, reference targets,
 catalog expiry sums, POS pair membership, packed layouts and section mean keys.
 These checks run only on request and do not certify the numerical values of embeddings.
+Bind POS and fallback checks to the structure generation in the audit
+transaction, even if the resident reader predates a concurrent publication.
 Check mapping coverage, relative canonical order and first surface occurrences
 during `index:check`, permitting gaps left by local erasure. Compare headers,
 eligibility, totals, spans, section flags, surface statistics and every direct

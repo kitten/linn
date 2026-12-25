@@ -231,7 +231,7 @@ pub struct Store {
     memo_query: Option<(String, Option<String>)>,
     porter_probes: HashSet<String>,
     stat_misses: HashSet<String>,
-    _database: Database,
+    database: Arc<Database>,
     pub db: Connection,
     pub(crate) read_barrier: Option<publication::ReadBarrier>,
     pub records: BTreeMap<String, Record>,
@@ -346,55 +346,13 @@ impl Store {
         tx.commit().await?;
         Ok(store)
     }
-    async fn open_connection(database: Database, db: Connection, rebuilding: bool) -> Result<Self> {
-        let mut timing = StartupTiming::new();
-        migrations::check(&db).await?;
-        let model = publication::transaction(&db, libsql::TransactionBehavior::Deferred).await?;
-        migrations::check(&model).await?;
-        model.execute_batch(SCRATCH).await?;
-        // @ref LLP 0001#embedding-publication
-        let mut identity = model
-            .query(
-                "SELECT value FROM projections WHERE key='block-model-v1'",
-                (),
-            )
-            .await?;
-        let identity = identity
-            .next()
-            .await?
-            .map(|row| row.get::<Vec<u8>>(0))
-            .transpose()?;
-        if identity.as_deref() != Some(crate::language::embedding::ARTIFACT_MODEL.as_bytes()) {
-            let mut records = model
-                .query("SELECT EXISTS(SELECT 1 FROM records)", ())
-                .await?;
-            let populated = records.next().await?.unwrap().get::<i64>(0)? != 0;
-            drop(records);
-            if populated && !rebuilding {
-                return Err(Error::Invalid(
-                    "embedding index needs `linn index:rebuild` with this binary".into(),
-                ));
-            }
-            if !populated {
-                model
-                    .execute(
-                        "INSERT OR REPLACE INTO projections VALUES('block-model-v1',?)",
-                        [crate::language::embedding::ARTIFACT_MODEL.as_bytes()],
-                    )
-                    .await?;
-            }
-        }
-        model.commit().await?;
-        timing.mark("database-open-schema-scratch");
-        let mut schema = db.query("PRAGMA schema_version", ()).await?;
-        let schema_version = schema.next().await?.unwrap().get::<i64>(0)?;
-        drop(schema);
-        let mut st = Self {
+    fn empty(database: Arc<Database>, db: Connection, schema_version: i64) -> Self {
+        Self {
             query_clock: current_time(),
             memo_query: None,
             porter_probes: HashSet::new(),
             stat_misses: HashSet::new(),
-            _database: database,
+            database,
             db,
             read_barrier: None,
             records: BTreeMap::new(),
@@ -445,7 +403,52 @@ impl Store {
             source_version: 0,
             schema_version,
             write_failed: false,
-        };
+        }
+    }
+    async fn open_connection(database: Database, db: Connection, rebuilding: bool) -> Result<Self> {
+        let mut timing = StartupTiming::new();
+        migrations::check(&db).await?;
+        let model = publication::transaction(&db, libsql::TransactionBehavior::Deferred).await?;
+        migrations::check(&model).await?;
+        model.execute_batch(SCRATCH).await?;
+        // @ref LLP 0001#embedding-publication
+        let mut identity = model
+            .query(
+                "SELECT value FROM projections WHERE key='block-model-v1'",
+                (),
+            )
+            .await?;
+        let identity = identity
+            .next()
+            .await?
+            .map(|row| row.get::<Vec<u8>>(0))
+            .transpose()?;
+        if identity.as_deref() != Some(crate::language::embedding::ARTIFACT_MODEL.as_bytes()) {
+            let mut records = model
+                .query("SELECT EXISTS(SELECT 1 FROM records)", ())
+                .await?;
+            let populated = records.next().await?.unwrap().get::<i64>(0)? != 0;
+            drop(records);
+            if populated && !rebuilding {
+                return Err(Error::Invalid(
+                    "embedding index needs `linn index:rebuild` with this binary".into(),
+                ));
+            }
+            if !populated {
+                model
+                    .execute(
+                        "INSERT OR REPLACE INTO projections VALUES('block-model-v1',?)",
+                        [crate::language::embedding::ARTIFACT_MODEL.as_bytes()],
+                    )
+                    .await?;
+            }
+        }
+        model.commit().await?;
+        timing.mark("database-open-schema-scratch");
+        let mut schema = db.query("PRAGMA schema_version", ()).await?;
+        let schema_version = schema.next().await?.unwrap().get::<i64>(0)?;
+        drop(schema);
+        let mut st = Self::empty(Arc::new(database), db, schema_version);
         let (snapshot, source_version) = Self::source_snapshot(&st.db, rebuilding).await?;
         st.source_version = source_version;
         // @ref LLP 0008#replication-and-publication

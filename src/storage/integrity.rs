@@ -111,8 +111,20 @@ impl Store {
         check_catalog(&snapshot).await?;
         sync::check_inventory(&snapshot).await?;
         check_pos(&snapshot).await?;
-        self.check_pos_evidence().await?;
-        self.check_fallback_coverage().await?;
+        // The resident handle may predate this snapshot. Bind both readers
+        // to the audited generation without refreshing any resident caches.
+        let mut rows = snapshot
+            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .await?;
+        let mut view = Self::empty(self.database.clone(), self.db.clone(), self.schema_version);
+        view.structure_stamp = rows
+            .next()
+            .await?
+            .ok_or_else(|| mismatch("structure"))?
+            .get(0)?;
+        drop(rows);
+        view.check_pos_evidence().await?;
+        view.check_fallback_coverage().await?;
         if !lexical_coverage(&snapshot).await? {
             return Err(mismatch("lexical posting"));
         }

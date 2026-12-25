@@ -2268,6 +2268,32 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn integrity_uses_current_snapshot_after_another_writer_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snapshot.db");
+        let r = Replica::open(&path).await.unwrap();
+        r.apply(&item("b"), None).await.unwrap();
+        r.finish().await.unwrap();
+        let resident = Store::open(&path).await.unwrap();
+        r.apply(&item("a"), None).await.unwrap();
+        r.finish().await.unwrap();
+        resident.integrity().await.unwrap();
+        r.rebuild().await.unwrap();
+        resident.integrity().await.unwrap();
+        r.db.execute("DELETE FROM fallback_artifacts WHERE kind='forms'", ())
+            .await
+            .unwrap();
+        assert!(
+            resident
+                .integrity()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("fallback index coverage")
+        );
+    }
+
+    #[tokio::test]
     async fn missing_item_fields_never_authorize_erasure() {
         let dir = tempfile::tempdir().unwrap();
         let r = Replica::open(&dir.path().join("missing.db")).await.unwrap();
