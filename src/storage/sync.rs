@@ -1782,6 +1782,85 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn missing_lifecycle_cannot_revive_a_forgotten_witness_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forgotten.db");
+        let parent = item("parent").validate(None).unwrap().unwrap();
+        let child = serde_json::from_value(
+            serde_json::json!({"id":"child","body":"New version.","parent":"parent"}),
+        )
+        .unwrap();
+        let mut store = Store::build(&path, vec![parent, child]).await.unwrap();
+        store.forget("child").await.unwrap();
+        store
+            .db
+            .execute_batch("DELETE FROM projections WHERE key IN ('validity','record-read-v1')")
+            .await
+            .unwrap();
+        drop(store);
+        assert!(
+            Store::open(&path)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("index:rebuild")
+        );
+        let r = Replica::open(&path).await.unwrap();
+        r.rebuild().await.unwrap();
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_lifecycle_is_diagnosed_without_changing_originals() {
+        for damage in ["'bad'", "123", "1.5", "x'7b'", "x'5b5d'"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("audit.db");
+            let r = Replica::open(&path).await.unwrap();
+            r.apply(&item("live"), None).await.unwrap();
+            r.finish().await.unwrap();
+            r.db.execute_batch(&format!(
+                "UPDATE projections SET value={damage} WHERE key='validity'"
+            ))
+            .await
+            .unwrap();
+            let mut store = Store::open(&path).await.unwrap();
+            assert!(
+                matches!(store.integrity().await,Err(Error::Invalid(reason)) if reason=="lifecycle coverage mismatch")
+            );
+            assert!(
+                store
+                    .forget("live")
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("index:rebuild")
+            );
+            assert!(
+                r.get("live", None)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .envelope
+                    .is_some()
+            );
+            r.db.execute("DELETE FROM projections WHERE key='record-read-v1'", ())
+                .await
+                .unwrap();
+            assert!(
+                Store::open(&path)
+                    .await
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("index:rebuild")
+            );
+            r.rebuild().await.unwrap();
+            Store::open(&path).await.unwrap().integrity().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn non_blob_projection_recovery() {
         for key in [
             "fallback-read-v1",

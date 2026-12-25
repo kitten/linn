@@ -45,6 +45,10 @@ fn decode_validity(row: &libsql::Row, column: i32) -> Result<Option<Validity>> {
     }
 }
 
+fn invalid_validity() -> Error {
+    Error::Invalid("lifecycle coverage mismatch; run linn index:rebuild".into())
+}
+
 fn unknown_reference(reference: &str) -> Error {
     match crate::error::display_record_id(reference.to_owned()) {
         Ok(shown) => Error::Invalid(format!("unknown reference: {shown}")),
@@ -521,8 +525,14 @@ impl Store {
             .query("SELECT value FROM projections WHERE key='validity'", ())
             .await?;
         if let Some(row) = projection.next().await? {
-            st.validity = serde_json::from_slice(&row.get::<Vec<u8>>(0)?)?;
+            st.validity = decode_validity(&row, 0)?.ok_or_else(invalid_validity)?;
         } else {
+            if !st.records.is_empty() {
+                let mut forgotten = st.db.query("SELECT 1 FROM tombstones LIMIT 1", ()).await?;
+                if forgotten.next().await?.is_some() {
+                    return Err(invalid_validity());
+                }
+            }
             st.validity = Validity::project(&st.records.values().cloned().collect::<Vec<_>>());
         }
         drop(projection);

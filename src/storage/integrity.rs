@@ -277,8 +277,7 @@ impl Audit {
             .query("SELECT value FROM projections WHERE key='validity'", ())
             .await?;
         let validity = match rows.next().await? {
-            Some(row) => serde_json::from_slice(&row.get::<Vec<u8>>(0)?)
-                .map_err(|_| mismatch("lifecycle"))?,
+            Some(row) => decode_validity(&row, 0)?.ok_or_else(|| mismatch("lifecycle"))?,
             None => Validity::default(),
         };
         Ok(Self {

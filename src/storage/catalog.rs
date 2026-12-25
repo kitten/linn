@@ -480,9 +480,11 @@ impl Store {
             .db
             .query("SELECT value FROM projections WHERE key='validity'", ())
             .await?;
-        if let Some(row) = rows.next().await? {
-            self.validity = serde_json::from_slice(&row.get::<Vec<u8>>(0)?)?;
-        }
+        self.validity = match rows.next().await? {
+            Some(row) => decode_validity(&row, 0)?.ok_or_else(invalid_validity)?,
+            None if self.records.is_empty() => Validity::default(),
+            None => return Err(invalid_validity()),
+        };
         self.finish_header_load();
         Ok(())
     }

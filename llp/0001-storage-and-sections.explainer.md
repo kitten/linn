@@ -616,6 +616,8 @@ explicit rebuild or full replica reconstruction before serving queries.
 Full reconstruction reads original envelopes without decoding the outgoing
 validity projection. Before extending a publication, require decodable lifecycle
 state even with a matching coverage certificate. Otherwise reconstruct fully.
+Report unreadable validity as a lifecycle mismatch. Ordinary reads and local
+forget must not silently drop retained suppression when that state is damaged.
 Version 24 separates local forget's annotation reuse marker from replica
 coverage. Every annotation mutation invalidates that marker.
 Version 25 retires older POS and replica certificates. Matching historical
