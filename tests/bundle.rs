@@ -208,6 +208,63 @@ fn cli(db: &std::path::Path, args: &[&str], input: Option<&[u8]>) -> std::proces
 }
 
 #[tokio::test]
+async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("legacy.db");
+    let source = Replica::open(&db).await.unwrap();
+    for id in ["a", "a\0b"] {
+        let envelope = json!({"id":id,"body":"same"}).to_string();
+        source
+            .apply(
+                &Item {
+                    id: id.into(),
+                    envelope_hash: Some(linn::storage::record::hash(envelope.as_bytes())),
+                    body_hash: Some(linn::storage::record::hash(b"same")),
+                    envelope: Some(envelope),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    source.finish().await.unwrap();
+    drop(source);
+    for id in ["a", r#""a""#, r#""a\u0000missing""#] {
+        assert!(
+            !cli(&db, &["add:forget", "--id-json", id], None)
+                .status
+                .success()
+        );
+    }
+    let output = cli(
+        &db,
+        &["add:forget", "--id-json", r#""a\u0000b""#, "--json"],
+        None,
+    );
+    assert!(output.status.success(), "{output:?}");
+    cli(&db, &["daemon:stop"], None);
+    let source = Replica::open(&db).await.unwrap();
+    assert!(
+        source
+            .get("a", None)
+            .await
+            .unwrap()
+            .unwrap()
+            .envelope
+            .is_some()
+    );
+    assert!(
+        source
+            .get("a\0b", None)
+            .await
+            .unwrap()
+            .unwrap()
+            .envelope
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn cli_files_stdio_references_and_no_clobber() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();

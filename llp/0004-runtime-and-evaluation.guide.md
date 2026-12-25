@@ -277,6 +277,9 @@ linn add -      [--label <text>] [--unscoped] [--parent <ref>] [--stale-after <t
   - They take any reference to the record. `add:close` records the reason and the configured Git email (or null), like other new records.
   - `add:close` writes an envelope and never edits the target.
   - `add:forget` deletes the record and its index rows with secure delete.
+    An argument cannot carry a literal NUL. For legacy IDs only, accept
+    `add:forget --id-json '"a\u0000b"'` to select the exact ID. Require
+    a JSON string containing a NUL. Ordinary references remain literal.
 
 ### Write-time hygiene warnings
 

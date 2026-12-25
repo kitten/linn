@@ -195,7 +195,14 @@ Use --stale-after only for known expiry."#
         name = "add:forget",
         about = "Permanently delete a record and retain a deletion marker"
     )]
-    Forget { reference: String },
+    Forget {
+        reference: String,
+        #[arg(
+            long,
+            help = "Decode the reference as a JSON string for a legacy ID containing NUL"
+        )]
+        id_json: bool,
+    },
     #[command(
         name = "index:check",
         hide = true,
@@ -450,7 +457,19 @@ pub async fn run() -> Result<i32> {
             reason,
             replacement,
         },
-        Command::Forget { reference } => Op::Forget { reference },
+        Command::Forget { reference, id_json } => {
+            let reference = if id_json {
+                serde_json::from_str::<String>(&reference)
+                    .ok()
+                    .filter(|id| id.contains('\0'))
+                    .ok_or_else(|| {
+                        Error::Invalid("--id-json requires a JSON string containing a NUL".into())
+                    })?
+            } else {
+                reference
+            };
+            Op::Forget { reference }
+        }
         Command::Check => Op::Check,
         Command::Rebuild => Op::Rebuild,
         Command::SyncPair(options) => Op::Mesh(options.resolve()?),
