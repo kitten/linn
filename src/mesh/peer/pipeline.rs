@@ -17,8 +17,8 @@ const WINDOW: u64 = 128 * 1024 * 1024;
 // Include raw/decoded originals, validation's JSON tree and bounded task metadata.
 const DECODE_FACTOR: u64 = 128;
 
-// One page per active pull. Acquire all keys together so overlapping pages
-// cannot wait on one another while holding a subset of the requested keys.
+// Claim only the available prefix. A blocked first entry waits with no
+// reservations, so intersecting pulls cannot deadlock or skip an error.
 type Download = (String, Option<String>);
 #[derive(Default)]
 pub(super) struct Downloads {
@@ -31,7 +31,7 @@ struct Claims<'a> {
 }
 impl Downloads {
     async fn claim(&self, entries: &[InventoryEntry]) -> Claims<'_> {
-        let keys: Vec<_> = entries
+        let mut keys: Vec<_> = entries
             .iter()
             .map(|e| (e.entry.id.clone(), e.entry.hash.clone()))
             .collect();
@@ -39,7 +39,9 @@ impl Downloads {
         loop {
             {
                 let mut active = self.active.lock().unwrap();
-                if keys.iter().all(|key| !active.contains(key)) {
+                let count = keys.iter().take_while(|key| !active.contains(*key)).count();
+                if count > 0 || keys.is_empty() {
+                    keys.truncate(count);
                     active.extend(keys.iter().cloned());
                     return Claims {
                         downloads: self,
@@ -479,23 +481,32 @@ impl Peer {
                 let mut epoch = self
                     .page_needs(remote, &mut entries, &mut needs_error)
                     .await?;
-                let _claims = downloads.claim(&entries).await;
-                if !entries.is_empty() && released.has_changed().expect("live downloads") {
-                    epoch = self
-                        .page_needs(remote, &mut entries, &mut needs_error)
-                        .await?;
-                }
-                if (PageTransfer {
-                    peer: self,
-                    remote,
-                    job,
-                    batch,
-                    delta,
-                })
-                .run(pipeline, send, entries, epoch, &mut prefetched)
-                .await?
-                {
-                    return Ok(true);
+                while !entries.is_empty() {
+                    let claims = downloads.claim(&entries).await;
+                    let mut prefix: Vec<_> = entries.drain(..claims.keys.len()).collect();
+                    let mut earlier_error = None;
+                    // Retiring our own prefix also changes the watch. Every
+                    // resumed part therefore gets a fresh, bounded Needs read.
+                    if released.has_changed().expect("live downloads") {
+                        epoch = self
+                            .page_needs(remote, &mut prefix, &mut earlier_error)
+                            .await?;
+                    }
+                    if (PageTransfer {
+                        peer: self,
+                        remote,
+                        job,
+                        batch,
+                        delta,
+                    })
+                    .run(pipeline, send, prefix, epoch, &mut prefetched)
+                    .await?
+                    {
+                        return Ok(true);
+                    }
+                    if let Some(error) = earlier_error {
+                        return Err(error);
+                    }
                 }
                 if let Some(error) = needs_error {
                     return Err(error);
@@ -796,6 +807,23 @@ mod tests {
             frame_bytes: bytes,
             envelope_bytes: bytes / 2,
         }
+    }
+
+    #[tokio::test]
+    async fn a_busy_middle_entry_allows_only_the_independent_ordered_prefix() {
+        let downloads = Downloads::default();
+        let mut page = [entry(1), entry(2), entry(3)];
+        for (i, entry) in page.iter_mut().enumerate() {
+            entry.entry.id = i.to_string();
+        }
+        let busy = downloads.claim(&page[1..2]).await;
+        let prefix = downloads.claim(&page).await;
+        assert_eq!(prefix.keys.len(), 1);
+        let suffix = downloads.claim(&page[2..]).await;
+        drop(prefix);
+        drop(suffix);
+        drop(busy);
+        assert_eq!(downloads.claim(&page[1..]).await.keys.len(), 2);
     }
 
     #[tokio::test]

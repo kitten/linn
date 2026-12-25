@@ -1222,9 +1222,10 @@ pages and propagate storage failures without treating them as an empty page.
 Read Needs hashes from the transactionally maintained current-item inventory
 index; do not parse staged envelopes to make these scheduling decisions.
 
-Within a receiving run, reserve missing ID and hash pairs together for the
-duration of a page transfer. Distinct hashes and tombstones remain independent.
-On overlap wait without holding partial reservations or a store transaction.
+Within a receiving run, reserve the longest immediately available prefix of
+missing ID and hash pairs. Retire that prefix before waiting at the first
+busy entry. Never pass a blocked decision or a newly discovered conflict. Distinct hashes and tombstones remain independent.
+When the first entry is busy, wait without holding reservations or a store transaction.
 If another page retired since the Needs snapshot, recheck the missing prefix
 once under the reservation. Release on completion, failure or cancellation.
 Only durable staging and publication determine which items may be skipped.
