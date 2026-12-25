@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0015-tree-order.sql"),
     include_str!("0016-fallback-order.sql"),
     include_str!("0017-inventory-receipts.sql"),
+    include_str!("0018-surface-first.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -153,12 +154,21 @@ mod tests {
         apply_steps(&db, &MIGRATIONS[..14]).await.unwrap();
         db.execute_batch(
             "INSERT INTO block_order VALUES(1,2),(2,3),(3,1);
+            INSERT INTO nav_surface VALUES(5,2,0); INSERT INTO nav_block_words VALUES(5,1),(5,2);
             INSERT INTO nav_trees VALUES(0,0,'a'),(1,0,'a');
             INSERT INTO nav_tree_rows VALUES(0,0,1),(0,0,2),(1,0,3);",
         )
         .await
         .unwrap();
         apply(&db).await.unwrap();
+        let mut first = db
+            .query("SELECT block FROM surface_first WHERE word=5", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            first.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            2
+        );
         let mut rows = db
             .query(
                 "SELECT kind,tree,block FROM ordered_tree_rows ORDER BY kind,block",

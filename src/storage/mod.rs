@@ -973,25 +973,22 @@ impl Store {
             insert.execute(params![id, word, query::norm(word)]).await?;
             insert.reset();
         }
-        let insert = tx
-            .prepare(
-                "INSERT INTO nav_surface VALUES(?,?,?)
-            ON CONFLICT(word) DO UPDATE SET df=excluded.df,ord=excluded.ord
-            WHERE df<>excluded.df OR ord<>excluded.ord",
+        for (page, words) in self.word_order.chunks(512).enumerate() {
+            let rows: Vec<_> = words
+                .iter()
+                .map(|w| (lexemes[w.as_str()], self.df[w]))
+                .collect();
+            tx.execute(
+                "INSERT INTO nav_surface SELECT value->>0,value->>1,key+?2
+                FROM json_each(?1) WHERE true
+                ON CONFLICT(word) DO UPDATE SET df=excluded.df,ord=excluded.ord
+                WHERE df<>excluded.df OR ord<>excluded.ord",
+                params![serde_json::to_string(&rows)?, (page * 512) as i64],
             )
             .await?;
-        for (order, word) in self.word_order.iter().enumerate() {
-            insert
-                .execute(params![
-                    lexemes[word.as_str()],
-                    self.df[word] as i64,
-                    order as i64
-                ])
-                .await?;
-            insert.reset();
         }
         let mut physical = HashMap::new();
-        let mut keys = tx.query("SELECT id,physical FROM block_order", ()).await?;
+        let mut keys = tx.query("SELECT id,physical FROM block_order WHERE physical>(SELECT coalesce(max(id),0) FROM nav_blocks)", ()).await?;
         while let Some(row) = keys.next().await? {
             physical.insert(row.get::<i64>(0)? as usize, row.get::<i64>(1)?);
         }
@@ -1002,6 +999,9 @@ impl Store {
         let word = tx
             .prepare("INSERT INTO nav_block_words VALUES(?,?)")
             .await?;
+        let first=tx.prepare("INSERT INTO surface_first VALUES(?1,?2) ON CONFLICT(word) DO UPDATE SET block=excluded.block
+             WHERE ?3<(SELECT id FROM block_order WHERE physical=surface_first.block)").await?;
+        let mut seen = HashSet::new();
         for b in self.rows.values() {
             if additions.is_some_and(|delta| !delta.ids.contains(&b.record)) {
                 continue;
@@ -1022,6 +1022,12 @@ impl Store {
                 .await?;
             block.reset();
             for surface in &b.surface {
+                if seen.insert(surface) {
+                    first
+                        .execute(params![lexemes[surface.as_str()], physical, b.id as i64])
+                        .await?;
+                    first.reset();
+                }
                 word.execute(params![lexemes[surface.as_str()], physical])
                     .await?;
                 word.reset();
@@ -1063,9 +1069,14 @@ impl Store {
                 word.reset();
             }
         }
-        tx.execute_batch("WITH wanted(id,physical) AS MATERIALIZED (
-              SELECT row_number() OVER (ORDER BY record,ordinal)-1,id FROM nav_sections)
-            INSERT OR REPLACE INTO section_order SELECT * FROM wanted EXCEPT SELECT * FROM section_order;").await?;
+        let mut first_record = additions.map_or("", sync::Additions::first);
+        tx.execute("WITH wanted(id,physical) AS MATERIALIZED (
+              SELECT row_number() OVER (ORDER BY record,ordinal)-1+
+                coalesce((SELECT o.id+1 FROM nav_sections n JOIN section_order o ON o.physical=n.id
+                  WHERE n.record<?1 ORDER BY n.record DESC,n.ordinal DESC LIMIT 1),0),id
+              FROM nav_sections WHERE record>=?1)
+            INSERT OR REPLACE INTO section_order SELECT * FROM wanted w
+            WHERE NOT EXISTS(SELECT 1 FROM section_order o WHERE o.id=w.id AND o.physical=w.physical)",[first_record]).await?;
         // Additions can retire earlier trees but cannot revive an immutable
         // superseded record. Keep the entire membership of all other trees.
         if let Some(delta) = additions {
@@ -1074,6 +1085,7 @@ impl Store {
                 if r.state == "accepted"
                     && let Some(target) = r.close.as_ref().map(|c| &c.target).or(r.parent.as_ref())
                 {
+                    first_record = first_record.min(target);
                     tx.execute("DELETE FROM nav_trees WHERE record=?", [target.as_str()])
                         .await?;
                 }
@@ -1105,9 +1117,15 @@ impl Store {
                 }
             }
         }
-        tx.execute_batch("WITH wanted(kind,id,physical) AS MATERIALIZED (
-              SELECT kind,row_number() OVER (PARTITION BY kind ORDER BY record,id)-1,id FROM nav_trees)
-            INSERT OR REPLACE INTO tree_order SELECT * FROM wanted EXCEPT SELECT * FROM tree_order;").await?;
+        for kind in [0i64, 1] {
+            tx.execute("WITH wanted(kind,id,physical) AS MATERIALIZED (
+              SELECT kind,row_number() OVER (ORDER BY record,id)-1+
+                coalesce((SELECT o.id+1 FROM nav_trees n JOIN tree_order o ON o.kind=n.kind AND o.physical=n.id
+                  WHERE n.kind=?2 AND n.record<?1 ORDER BY n.record DESC,n.id DESC LIMIT 1),0),id
+              FROM nav_trees WHERE kind=?2 AND record>=?1)
+            INSERT OR REPLACE INTO tree_order SELECT * FROM wanted w
+            WHERE NOT EXISTS(SELECT 1 FROM tree_order o WHERE o.kind=w.kind AND o.id=w.id AND o.physical=w.physical)",params![first_record,kind]).await?;
+        }
         let link = tx
             .prepare("INSERT INTO nav_links VALUES(?,?) ON CONFLICT(source,target) DO NOTHING")
             .await?;
@@ -2583,10 +2601,14 @@ impl Store {
             )
             .await?;
         }
-        if additions.is_some() {
-            tx.execute_batch("WITH wanted(id,physical) AS MATERIALIZED (
-                  SELECT row_number() OVER (ORDER BY record,start,id),id FROM sections)
-                INSERT OR REPLACE INTO block_order SELECT * FROM wanted EXCEPT SELECT * FROM block_order;").await?;
+        if let Some(delta) = additions {
+            tx.execute("WITH wanted(id,physical) AS MATERIALIZED (
+                  SELECT row_number() OVER (ORDER BY record,start,id)+
+                   coalesce((SELECT o.id FROM sections s JOIN block_order o ON o.physical=s.id
+                     WHERE s.record<?1 ORDER BY s.record DESC,s.start DESC,s.id DESC LIMIT 1),0),id
+                  FROM sections WHERE record>=?1)
+                INSERT OR REPLACE INTO block_order SELECT * FROM wanted w
+                WHERE NOT EXISTS(SELECT 1 FROM block_order o WHERE o.id=w.id AND o.physical=w.physical)",[delta.first()]).await?;
         }
         tx.execute("INSERT INTO fts(fts) VALUES('optimize')", ())
             .await?;

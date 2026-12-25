@@ -548,6 +548,8 @@ lineage stamp and an ordinal range index. Changing an inventory hash, ID or
 ordinal, deleting an item or backfilling an earlier ordinal clears receipts
 and changes the stamp transactionally. Promotion from staging with an unchanged
 hash preserves it. Keep no original bytes or item history in receipts.
+Version 18 indexes the first physical block of each surface in canonical
+order. Backfill by canonical position and retire entries with their surfaces.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 
@@ -949,7 +951,9 @@ Rebuild publishes the marker in the same transaction as all block vectors.
 For replica additions, check the model, structural generation, catalog and
 dense block/vector coverage under the writer lock before invalidation.
 On pure additions allocate fresh physical keys and update changed entries in the compact order
-mappings in the same publication. Retain all unchanged lexical rows,
+mappings in the same publication. Start each ordered suffix after its indexed
+predecessor, including earlier retired trees in the affected range. Only a
+new occurrence can precede the retained first block of a surface. Retain all unchanged lexical rows,
 embeddings, headers, basenames, per-record totals, lexeme keys, annotations
 and structural postings, including those whose canonical IDs shift. Optimize
 secure-delete segments before commit. Gaps, erasure, legacy recovery,

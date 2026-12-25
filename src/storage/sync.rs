@@ -859,6 +859,7 @@ mod schema_tests {
                 "SELECT metadata FROM fallback_artifacts ORDER BY kind",
                 "SELECT data FROM ordered_sections ORDER BY id",
                 "SELECT CAST(json_array(n.surface,s.df,s.ord) AS BLOB) FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
+                "SELECT CAST(json_array(n.surface,o.id) AS BLOB) FROM surface_first f JOIN block_order o ON o.physical=f.block JOIN nav_lexemes n ON n.id=f.word ORDER BY n.surface",
                 "SELECT CAST(json_array(n.surface,w.block) AS BLOB) FROM ordered_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.block",
                 "SELECT CAST(json_array(n.surface,w.section,w.flags) AS BLOB) FROM ordered_section_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.section",
                 "SELECT CAST(json_array(kind,tree,block) AS BLOB) FROM ordered_tree_rows ORDER BY kind,tree,block",

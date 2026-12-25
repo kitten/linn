@@ -128,9 +128,9 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                "SELECT n.surface,s.df,(SELECT min(o.id) FROM nav_block_words w
-             CROSS JOIN block_order o ON o.physical=w.block WHERE w.word=s.word)
-             FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
+                "SELECT n.surface,s.df,o.id FROM nav_surface s
+             JOIN nav_lexemes n ON n.id=s.word JOIN surface_first f ON f.word=s.word
+             JOIN block_order o ON o.physical=f.block ORDER BY s.ord",
                 (),
             )
             .await?;
