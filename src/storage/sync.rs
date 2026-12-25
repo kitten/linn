@@ -99,7 +99,11 @@ pub struct Item {
 }
 impl Item {
     pub(crate) fn validate(&self, scope: Option<&str>) -> Result<Option<Record>> {
-        super::record::validate_id(&self.id)?;
+        // Replication and restore must preserve legacy identifiers, including
+        // embedded NULs. Empty IDs cannot advance the inventory cursor.
+        if self.id.is_empty() {
+            return Err(Error::Invalid("record ID must be nonempty".into()));
+        }
         let record = if let Some(envelope) = &self.envelope {
             let r: Record = serde_json::from_str(envelope)?;
             if r.id != self.id
@@ -1200,15 +1204,93 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn legacy_nul_ids_roundtrip_without_aliasing_the_prefix() {
+        use crate::storage::bundle::{Selection, import_bundle, stage};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let r = Replica::open(&path).await.unwrap();
+        let legacy = item("a\0b");
+        let prefix = item("a");
+        r.apply(&prefix, None).await.unwrap();
+        r.finish().await.unwrap();
+        let entry = Entry {
+            id: legacy.id.clone(),
+            hash: legacy.envelope_hash.clone(),
+        };
+        assert!(r.needs(&entry).await.unwrap());
+        r.apply(&legacy, None).await.unwrap();
+        r.apply(&item("other"), None).await.unwrap();
+        r.finish().await.unwrap();
+        assert!(!r.needs(&entry).await.unwrap());
+        assert_eq!(
+            r.inventory(false, None, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            ["a", "a\0b", "other"]
+        );
+        let mut store = Store::open(&path).await.unwrap();
+        store.integrity().await.unwrap();
+        assert_eq!(
+            store.resolve_loaded("a\0b", None).await.unwrap().0.id,
+            "a\0b"
+        );
+        let target = Replica::open(&dir.path().join("target.db")).await.unwrap();
+        for forgotten in [false, true] {
+            if forgotten {
+                store.forget("a\0b").await.unwrap();
+            }
+            let mut bytes = Vec::new();
+            store
+                .export_bundle(
+                    &Selection {
+                        all_states: true,
+                        ..Default::default()
+                    },
+                    &mut bytes,
+                )
+                .await
+                .unwrap();
+            import_bundle(&target, stage(&mut bytes.as_slice()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                target.get("a", None).await.unwrap().unwrap().envelope,
+                prefix.envelope
+            );
+            assert_eq!(
+                target.get("a\0b", None).await.unwrap().unwrap().envelope,
+                if forgotten {
+                    None
+                } else {
+                    legacy.envelope.clone()
+                }
+            );
+            assert!(target.get("other", None).await.unwrap().is_some());
+            Store::open(&target.path)
+                .await
+                .unwrap()
+                .integrity()
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn nul_ids_are_rejected_and_sql_text_is_never_truncated() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nul.db");
         let r = Replica::open(&path).await.unwrap();
-        assert!(r.apply(&item("a\0b"), None).await.is_err());
+        let local =
+            serde_json::from_value(serde_json::json!({"id":"a\0b","body":"local"})).unwrap();
+        assert!(Store::build(&path, vec![local]).await.is_err());
+        assert!(r.apply(&item(""), None).await.is_err());
         assert!(
             r.apply(
                 &Item {
-                    id: "a\0b".into(),
+                    id: String::new(),
                     envelope: None,
                     envelope_hash: None,
                     body_hash: None

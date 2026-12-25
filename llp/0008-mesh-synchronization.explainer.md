@@ -2429,6 +2429,10 @@ Explicit tombstone IDs can be exported with `--all-states --id` when no scope,
 kind or since filter is supplied. Other exports omit tombstones. Export is a
 snapshot, not ongoing deletion delivery; use sync for that purpose.
 
+Preserve nonempty legacy IDs with embedded NULs in inventory, sync and
+bundle frames using JSON escaping. Match the complete ID, including for
+tombstones. An empty ID cannot advance an inventory cursor and is invalid.
+
 Bundle version 1 has a header `{"format":"linn-export","version":1}`, then
 tagged `item` frames containing the sync Item fields, then an `end` frame with
 the item count and SHA-256 of the exact item lines including newlines.

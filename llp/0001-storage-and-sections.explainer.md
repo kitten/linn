@@ -13,7 +13,9 @@ and store-location settings do not select alternative ingestion behavior.
 
 ## Original bytes
 
-Require nonempty, NUL-free IDs for new records and deletion markers.
+Require nonempty, NUL-free IDs when creating local originals. Replication
+and restore preserve nonempty legacy IDs, including embedded NULs, for
+both records and deletion markers. Never truncate or silently omit them.
 Read existing SQLite TEXT with its UTF-8 byte length, including embedded
 NULs. Preserve original body and envelope bytes. Reject invalid UTF-8 in
 TEXT and mismatched column types with a read error. Never silently replace
