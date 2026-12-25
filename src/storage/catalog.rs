@@ -316,10 +316,16 @@ impl Store {
             ));
         }
         drop(rows);
-        tx.execute("DELETE FROM section_means", ()).await?;
-        let insert = tx
-            .prepare("INSERT INTO section_means VALUES(?,?,?)")
-            .await?;
+        let blocks: Vec<_> = means.iter().map(|(block, _)| *block).collect();
+        tx.execute(
+            "DELETE FROM section_means WHERE block NOT IN
+            (SELECT o.physical FROM json_each(?) j JOIN block_order o ON o.id=j.value)",
+            [serde_json::to_string(&blocks)?],
+        )
+        .await?;
+        let insert = tx.prepare("INSERT INTO section_means VALUES((SELECT physical FROM block_order WHERE id=?),?,?)
+                ON CONFLICT(block) DO UPDATE SET ordinal=excluded.ordinal,emb=excluded.emb
+                WHERE ordinal!=excluded.ordinal OR emb IS NOT excluded.emb").await?;
         for (ordinal, (block, vector)) in means.iter().enumerate() {
             let bytes: Vec<u8> = vector.iter().flat_map(|v| v.to_le_bytes()).collect();
             insert
@@ -327,14 +333,14 @@ impl Store {
                 .await?;
             insert.reset();
         }
-        tx.execute("DELETE FROM beam_terms", ()).await?;
-        let insert = tx.prepare("INSERT INTO beam_terms VALUES(?,?)").await?;
-        for (ordinal, term) in proposals.iter().enumerate() {
-            insert
-                .execute(params![term.as_str(), ordinal as i64])
-                .await?;
-            insert.reset();
-        }
+        let terms = serde_json::to_string(proposals)?;
+        tx.execute(
+            "DELETE FROM beam_terms WHERE term NOT IN (SELECT value FROM json_each(?))",
+            [terms.as_str()],
+        )
+        .await?;
+        tx.execute("INSERT INTO beam_terms SELECT value,key FROM json_each(?) WHERE true
+            ON CONFLICT(term) DO UPDATE SET ordinal=excluded.ordinal WHERE ordinal!=excluded.ordinal",[terms]).await?;
         tx.execute(
             "INSERT OR REPLACE INTO projections VALUES('fallback-read-v1',?)",
             [self.mean_identity()?],
@@ -358,7 +364,7 @@ impl Store {
         &self,
         blocks: &HashSet<usize>,
     ) -> Result<Vec<(usize, Vec<f32>)>> {
-        let mut rows = self.db.query("SELECT block,emb FROM section_means WHERE block IN (SELECT value FROM json_each(?)) ORDER BY ordinal", [serde_json::to_string(blocks)?]).await?;
+        let mut rows = self.db.query("SELECT block,emb FROM ordered_means WHERE block IN (SELECT value FROM json_each(?)) ORDER BY ordinal", [serde_json::to_string(blocks)?]).await?;
         let mut means = Vec::new();
         while let Some(row) = rows.next().await? {
             let bytes: Vec<u8> = row.get(1)?;

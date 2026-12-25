@@ -854,7 +854,7 @@ mod schema_tests {
                 "SELECT emb FROM ordered_vectors ORDER BY id",
                 "SELECT CAST(json_array(source,target) AS BLOB) FROM nav_links ORDER BY source,target",
                 "SELECT CAST(json_array(term,ordinal) AS BLOB) FROM beam_terms ORDER BY ordinal",
-                "SELECT emb FROM section_means ORDER BY ordinal",
+                "SELECT CAST(json_array(block,ordinal,hex(emb)) AS BLOB) FROM ordered_means ORDER BY ordinal",
                 "SELECT data FROM ordered_pos ORDER BY block",
                 "SELECT metadata FROM fallback_artifacts ORDER BY kind",
                 "SELECT data FROM ordered_sections ORDER BY id",
@@ -926,6 +926,10 @@ mod schema_tests {
                      CREATE TEMP TRIGGER stable_chunk BEFORE DELETE ON main.fallback_vectors
                      WHEN old.kind IN ('forms','sentences-dictionary-v1')
                      BEGIN SELECT RAISE(ABORT,'retained vector chunk'); END;
+                     CREATE TEMP TRIGGER stable_mean BEFORE DELETE ON main.section_means
+                     BEGIN SELECT RAISE(ABORT,'stable mean'); END;
+                     CREATE TEMP TRIGGER stable_beam BEFORE DELETE ON main.beam_terms
+                     BEGIN SELECT RAISE(ABORT,'stable beam'); END;
                      CREATE TEMP TRIGGER stable_nav BEFORE DELETE ON main.nav_blocks
                      BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
                      CREATE TEMP TRIGGER stable_catalog BEFORE DELETE ON main.record_read_index
@@ -967,7 +971,7 @@ mod schema_tests {
             replica
                 .db
                 .execute_batch(
-                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_generation; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_tree; DROP TRIGGER IF EXISTS stable_member; DROP TRIGGER IF EXISTS stable_chunk; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
+                    "DROP TRIGGER IF EXISTS stable_mean; DROP TRIGGER IF EXISTS stable_beam; DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_generation; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_tree; DROP TRIGGER IF EXISTS stable_member; DROP TRIGGER IF EXISTS stable_chunk; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
                 )
                 .await
                 .unwrap();

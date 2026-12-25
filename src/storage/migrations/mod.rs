@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0016-fallback-order.sql"),
     include_str!("0017-inventory-receipts.sql"),
     include_str!("0018-surface-first.sql"),
+    include_str!("0019-physical-means.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -154,6 +155,7 @@ mod tests {
         apply_steps(&db, &MIGRATIONS[..14]).await.unwrap();
         db.execute_batch(
             "INSERT INTO block_order VALUES(1,2),(2,3),(3,1);
+            INSERT INTO section_means VALUES(1,0,x'01'),(2,1,x'02'),(3,2,x'03');
             INSERT INTO nav_surface VALUES(5,2,0); INSERT INTO nav_block_words VALUES(5,1),(5,2);
             INSERT INTO nav_trees VALUES(0,0,'a'),(1,0,'a');
             INSERT INTO nav_tree_rows VALUES(0,0,1),(0,0,2),(1,0,3);",
@@ -161,6 +163,15 @@ mod tests {
         .await
         .unwrap();
         apply(&db).await.unwrap();
+        let mut means = db
+            .query("SELECT block,emb FROM ordered_means ORDER BY ordinal", ())
+            .await
+            .unwrap();
+        for i in 1..=3 {
+            let row = means.next().await.unwrap().unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), i);
+            assert_eq!(row.get::<Vec<u8>>(1).unwrap(), [i as u8]);
+        }
         let mut first = db
             .query("SELECT block FROM surface_first WHERE word=5", ())
             .await
