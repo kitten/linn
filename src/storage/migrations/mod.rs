@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0014-replica-reuse.sql"),
     include_str!("0015-tree-order.sql"),
     include_str!("0016-fallback-order.sql"),
+    include_str!("0017-inventory-receipts.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 

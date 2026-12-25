@@ -9,6 +9,7 @@ pub(super) struct ReplicaSource<'a> {
     pub job: Arc<SignedRun>,
     pub stream: source::Stream,
     pub cutoff: u64,
+    pub floor: u64,
     pub progress: Progress,
     pub delta_started: bool,
     pub revision: Option<u64>,
@@ -43,9 +44,11 @@ impl ReplicaSource<'_> {
                         return Ok(());
                     }
                 }
-                Frame::Request(Request::Inventory { tombstones, after }) => {
-                    self.inventory(send, tombstones, after).await?
-                }
+                Frame::Request(Request::Inventory {
+                    tombstones,
+                    after,
+                    resume,
+                }) => self.inventory(send, tombstones, after, resume).await?,
                 Frame::Request(Request::Get { id }) => self.get(send, id).await?,
                 Frame::Request(Request::Finish) => return self.finish(send, source).await,
                 _ => return Err(protocol("replica request expected")),
@@ -102,10 +105,11 @@ impl ReplicaSource<'_> {
         Ok(false)
     }
     async fn inventory(
-        &self,
+        &mut self,
         send: &mut SendStream,
         tombstones: bool,
         after: Option<String>,
+        resume: Option<[u8; 16]>,
     ) -> Result<()> {
         if self.delta {
             return Err(protocol(
@@ -116,6 +120,8 @@ impl ReplicaSource<'_> {
             .peer
             .store
             .step(Step::Inventory {
+                resume: resume.filter(|_| !tombstones && after.is_none() && self.round == 1),
+                floor: self.floor,
                 peer: self.remote.into(),
                 tombstones,
                 after,
@@ -125,6 +131,7 @@ impl ReplicaSource<'_> {
         else {
             return Err(protocol("sized inventory expected"));
         };
+        self.floor = page.floor;
         wire::send_progress(send, Frame::InventoryPage(page), &self.progress).await?;
         Ok(())
     }

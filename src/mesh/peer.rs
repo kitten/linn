@@ -1101,6 +1101,7 @@ impl Peer {
             job,
             stream: source_stream,
             cutoff,
+            floor: 0,
             progress,
             delta_started: false,
             revision: None,

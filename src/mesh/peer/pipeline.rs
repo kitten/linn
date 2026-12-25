@@ -153,7 +153,12 @@ impl Reader {
                             Expected::Page => match wire::receive_progress(recv, &progress).await {
                                 Ok(Frame::InventoryPage(page)) => Ok(Received::Page(Some(page))),
                                 Ok(Frame::DeltaEntries { entries, done }) => {
-                                    Ok(Received::Page(Some(InventoryPage { entries, done })))
+                                    Ok(Received::Page(Some(InventoryPage {
+                                        entries,
+                                        done,
+                                        receipt: None,
+                                        floor: 0,
+                                    })))
                                 }
                                 Ok(Frame::DeltaUnavailable) => Ok(Received::Page(None)),
                                 Ok(_) => Err(protocol("inventory page expected")),
@@ -217,6 +222,9 @@ impl Reader {
 // filling prefix, release the empty spare, then enqueue publication. The writer
 // executes these reserved messages even when their response receivers are gone.
 struct Pipeline {
+    checkpoint: Option<([u8; 16], [u8; 16])>,
+    receipt: Option<[u8; 16]>,
+    missing: bool,
     reader: Reader,
     filling: Prepared,
     spare: Option<Prepared>,
@@ -358,6 +366,16 @@ impl Peer {
                 .job
                 .clone(),
         );
+        let checkpoint = if operation.0 == 1 && !delta {
+            let Value::Checkpoint(epoch, token) =
+                self.store.step(Step::Checkpoint(remote.into())).await?
+            else {
+                return Err(protocol("inventory checkpoint expected"));
+            };
+            Some((epoch, token))
+        } else {
+            None
+        };
         let (mut send, recv) = connection.open_bi().await.map_err(Kind::connection)?;
         wire::send(
             &mut send,
@@ -374,6 +392,9 @@ impl Peer {
         let filling = self.store.prepare(apply_step(remote, &job)).await?;
         let spare = self.store.prepare(apply_step(remote, &job)).await?;
         let mut pipeline = Pipeline {
+            checkpoint,
+            receipt: None,
+            missing: false,
             reader: Reader::start(self, recv, progress, delta).await,
             filling,
             spare: Some(spare),
@@ -400,7 +421,22 @@ impl Peer {
         pipeline.filling.discard();
         let published = pipeline.finish.take().unwrap().submit().await;
         published?;
-        Ok((batch.changed, result?))
+        let fallback = result?;
+        if !fallback
+            && !pipeline.missing
+            && let (Some((epoch, previous)), Some(receipt)) =
+                (pipeline.checkpoint, pipeline.receipt)
+            && previous != receipt
+        {
+            self.store
+                .step(Step::Remember {
+                    peer: remote.into(),
+                    epoch,
+                    receipt,
+                })
+                .await?;
+        }
+        Ok((batch.changed, fallback))
     }
     async fn request_page(
         &self,
@@ -416,7 +452,14 @@ impl Peer {
             if delta {
                 Frame::DeltaInventory { tombstones, after }
             } else {
-                Frame::Request(Request::Inventory { tombstones, after })
+                Frame::Request(Request::Inventory {
+                    tombstones,
+                    resume: pipeline
+                        .checkpoint
+                        .filter(|_| !tombstones && after.is_none())
+                        .map(|(_, token)| token),
+                    after,
+                })
             },
         )
         .await
@@ -478,6 +521,9 @@ impl Peer {
                     } else {
                         return Err(error);
                     }
+                }
+                if !tombstones && after.is_none() {
+                    pipeline.receipt = page.receipt;
                 }
                 after = page.entries.last().map(|entry| entry.entry.id.clone());
                 if !page.done {
@@ -688,6 +734,7 @@ impl PageTransfer<'_> {
                                     flush_at.get_or_insert_with(|| tokio::time::Instant::now() + FLUSH);
                                 }
                                 wire::BodyResponse::Missing if !self.delta => {
+                                    pipeline.missing=true;
                                     filling.remove(index);
                                     pipeline.filling.remove(index);
                                 }
@@ -1056,6 +1103,8 @@ mod tests {
     #[test]
     fn inventory_sizes_cursors_and_terminal_flags_are_validated_before_credit() {
         let mut page = InventoryPage {
+            receipt: None,
+            floor: 0,
             entries: vec![entry(100)],
             done: true,
         };
@@ -1077,6 +1126,8 @@ mod tests {
         assert_eq!(row.frame_bytes, 512);
         for count in [PAGE, PAGE + 1] {
             let page = InventoryPage {
+                receipt: None,
+                floor: 0,
                 entries: (0..count).map(|_| entry(512)).collect(),
                 done: true,
             };

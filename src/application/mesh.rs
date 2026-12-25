@@ -122,18 +122,40 @@ impl Application {
                 replica.mesh_authorize(&peer).await?;
                 MeshValue::Done
             }
+            Step::Checkpoint(peer) => {
+                replica.mesh_authorize(&peer).await?;
+                let (epoch, receipt) = replica.checkpoint(&peer).await?;
+                MeshValue::Checkpoint(epoch, receipt)
+            }
+            Step::Remember {
+                peer,
+                epoch,
+                receipt,
+            } => {
+                replica.mesh_authorize(&peer).await?;
+                replica.remember(&peer, epoch, receipt).await?;
+                MeshValue::Done
+            }
             Step::Inventory {
                 peer,
+                resume,
+                floor,
                 tombstones,
                 after,
                 cutoff,
             } => {
                 replica.mesh_authorize(&peer).await?;
-                MeshValue::Inventory(
-                    replica
-                        .inventory_page(tombstones, after.as_deref(), None, Some(cutoff))
-                        .await?,
-                )
+                let (floor, receipt) = if let Some(token) = resume {
+                    let (floor, next) = replica.issue_receipt(&peer, token, cutoff).await?;
+                    (floor, Some(next))
+                } else {
+                    (floor, None)
+                };
+                let mut page = replica
+                    .inventory_range(tombstones, after.as_deref(), None, Some(cutoff), floor)
+                    .await?;
+                page.receipt = receipt;
+                MeshValue::Inventory(page)
             }
             Step::Needs { peer, entries } => {
                 replica.mesh_authorize(&peer).await?;
@@ -147,6 +169,8 @@ impl Application {
                 MeshValue::Inventory(crate::storage::sync::InventoryPage {
                     entries: replica.sizes(entries).await?,
                     done: true,
+                    receipt: None,
+                    floor: 0,
                 })
             }
             Step::ApplyGroup { peer, job, items } => {

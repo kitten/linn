@@ -1207,6 +1207,20 @@ still permits the documented service-unavailable fallback; it is not a cached
 reachability result. Do not skip freshness verification or introduce automatic
 record sync for speed.
 
+For round-one original inventories only, support an optional opaque 16-byte
+resume field on the first request and receipt on the first page. Old peers
+ignore these fields. Always exchange tombstones first and in full. Zero,
+unknown, mismatched or unsupported receipts start from the full original
+inventory. Match only the authenticated peer's issued receipt and snapshot
+cutoff. Send later ordinals through the current cutoff in ID order with the
+same page, size, conflict, Get, Apply and Finish checks. Never use receipts
+for final deltas or their full fallback. Return a receipt on a future pull
+only after all pages, all requested bodies, remote Finish and local durable
+publication succeeded. A missing original, cancellation or failed publication
+cannot advance the receiver. Bind writes to the receiver's unchanged inventory
+lineage. Invalidate both directions on inventory loss or replacement, identity
+reset or ordinal backfill. Remove departed peer rows on membership advance.
+
 Process an inventory page in one bounded local Needs operation, not one store
 queue round trip and read transaction per entry. Retain the 256-entry page limit,
 ID order and exact tombstone/staging/published-hash precedence. Return ordered

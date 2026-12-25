@@ -519,6 +519,11 @@ impl Replica {
             );
         if advances || enrolls {
             tx.execute("DELETE FROM mesh_peer_names WHERE endpoint NOT IN (SELECT value FROM json_each(?))", [serde_json::to_string(&verified.members)?]).await?;
+            tx.execute(
+                "DELETE FROM sync_receipts WHERE peer NOT IN (SELECT value FROM json_each(?))",
+                [serde_json::to_string(&verified.members)?],
+            )
+            .await?;
             let active = verified.members.contains(&local);
             tx.execute("UPDATE mesh_identity SET head=?,enabled=CASE WHEN ? THEN enabled ELSE 0 END,pending_leave=CASE WHEN ? THEN pending_leave ELSE 0 END WHERE singleton=1", params![hash, active, active]).await?;
         }

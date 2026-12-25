@@ -9,6 +9,8 @@ pub mod protocol {
     pub enum Request {
         Inventory {
             tombstones: bool,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            resume: Option<[u8; 16]>,
             after: Option<String>,
         },
         Get {

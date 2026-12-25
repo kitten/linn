@@ -52,6 +52,10 @@ pub struct InventoryPage {
     #[serde(deserialize_with = "deserialize_inventory_entries")]
     pub entries: Vec<InventoryEntry>,
     pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<[u8; 16]>,
+    #[serde(skip)]
+    pub(crate) floor: u64,
 }
 pub(crate) fn deserialize_inventory_entries<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -179,6 +183,12 @@ impl Additions {
     }
 }
 
+fn receipt_bytes(row: &libsql::Row, index: i32) -> Result<[u8; 16]> {
+    row.get::<Vec<u8>>(index)?
+        .try_into()
+        .map_err(|_| Error::Invalid("invalid inventory receipt".into()))
+}
+
 pub struct Replica {
     _database: libsql::Database,
     pub(super) db: Connection,
@@ -254,6 +264,18 @@ impl Replica {
         scope: Option<&str>,
         cutoff: Option<u64>,
     ) -> Result<InventoryPage> {
+        self.inventory_range(tombstones, after, scope, cutoff, 0)
+            .await
+    }
+
+    pub(crate) async fn inventory_range(
+        &self,
+        tombstones: bool,
+        after: Option<&str>,
+        scope: Option<&str>,
+        cutoff: Option<u64>,
+        floor: u64,
+    ) -> Result<InventoryPage> {
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
         let after = after.unwrap_or("");
         let cutoff = cutoff
@@ -264,8 +286,10 @@ impl Replica {
             tx.query("SELECT id,hash,frame_bytes,envelope_bytes FROM sync_sizes WHERE hash IS NULL AND id>? AND (? IS NULL OR ordinal<=?) ORDER BY id LIMIT 257", params![after,cutoff,cutoff]).await?
         } else if let Some(scope) = scope {
             tx.query("SELECT id,hash,frame_bytes,envelope_bytes FROM sync_sizes WHERE hash IS NOT NULL AND id>? AND scope=? COLLATE NOCASE AND (? IS NULL OR ordinal<=?) ORDER BY id LIMIT 257", params![after,scope,cutoff,cutoff]).await?
+        } else if floor > 0 && cutoff.is_some_and(|end| end.saturating_sub(floor as i64) <= 1024) {
+            tx.query("SELECT id,hash,frame_bytes,envelope_bytes FROM sync_sizes INDEXED BY sync_sizes_live_ordinal WHERE hash IS NOT NULL AND ordinal>? AND ordinal<=? AND id>? ORDER BY id LIMIT 257",params![floor as i64,cutoff,after]).await?
         } else {
-            tx.query("SELECT id,hash,frame_bytes,envelope_bytes FROM sync_sizes WHERE hash IS NOT NULL AND id>? AND (? IS NULL OR ordinal<=?) ORDER BY id LIMIT 257", params![after,cutoff,cutoff]).await?
+            tx.query("SELECT id,hash,frame_bytes,envelope_bytes FROM sync_sizes INDEXED BY sync_sizes_records WHERE hash IS NOT NULL AND id>? AND ordinal>? AND (? IS NULL OR ordinal<=?) ORDER BY id LIMIT 257", params![after,floor as i64,cutoff,cutoff]).await?
         };
         let mut out = Vec::new();
         while let Some(r) = rows.next().await? {
@@ -286,7 +310,66 @@ impl Replica {
         }
         let done = out.len() <= PAGE;
         out.truncate(PAGE);
-        Ok(InventoryPage { entries: out, done })
+        Ok(InventoryPage {
+            entries: out,
+            done,
+            receipt: None,
+            floor,
+        })
+    }
+    pub(crate) async fn checkpoint(&self, peer: &str) -> Result<([u8; 16], [u8; 16])> {
+        let tx = self.transaction(TransactionBehavior::Deferred).await?;
+        let mut rows=tx.query("SELECT stamp,coalesce(received,zeroblob(16)) FROM sync_lineage LEFT JOIN sync_receipts ON peer=?", [peer]).await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| Error::Invalid("missing inventory lineage".into()))?;
+        Ok((receipt_bytes(&row, 0)?, receipt_bytes(&row, 1)?))
+    }
+    pub(crate) async fn remember(
+        &self,
+        peer: &str,
+        epoch: [u8; 16],
+        receipt: [u8; 16],
+    ) -> Result<()> {
+        let tx = self.transaction(TransactionBehavior::Immediate).await?;
+        tx.execute("INSERT INTO sync_receipts(peer,received) SELECT ?,? FROM sync_lineage WHERE stamp=?
+            ON CONFLICT(peer) DO UPDATE SET received=excluded.received WHERE received IS NOT excluded.received",
+            params![peer,receipt.to_vec(),epoch.to_vec()]).await?;
+        tx.commit().await
+    }
+    pub(crate) async fn issue_receipt(
+        &self,
+        peer: &str,
+        received: [u8; 16],
+        cutoff: u64,
+    ) -> Result<(u64, [u8; 16])> {
+        let tx = self.transaction(TransactionBehavior::Immediate).await?;
+        let mut rows = tx
+            .query(
+                "SELECT issued,cutoff FROM sync_receipts WHERE peer=? AND issued IS NOT NULL",
+                [peer],
+            )
+            .await?;
+        let mut floor = 0;
+        if let Some(row) = rows.next().await? {
+            let issued = receipt_bytes(&row, 0)?;
+            let previous = row.get::<i64>(1)? as u64;
+            if issued == received && received != [0; 16] && previous <= cutoff {
+                floor = previous;
+            }
+            if previous == cutoff {
+                return Ok((floor, issued));
+            }
+        }
+        drop(rows);
+        let mut rows=tx.query("INSERT INTO sync_receipts(peer,issued,cutoff) VALUES(?,randomblob(16),?)
+            ON CONFLICT(peer) DO UPDATE SET issued=excluded.issued,cutoff=excluded.cutoff RETURNING issued",
+            params![peer,cutoff as i64]).await?;
+        let issued = receipt_bytes(&rows.next().await?.unwrap(), 0)?;
+        drop(rows);
+        tx.commit().await?;
+        Ok((floor, issued))
     }
     pub(crate) async fn source_snapshot(&self) -> Result<u64> {
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
@@ -387,28 +470,31 @@ impl Replica {
             return Err(Error::Invalid("oversized inventory".into()));
         }
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
-        let statement = tx.prepare("SELECT hash FROM sync_sizes WHERE id=?").await?;
+        let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        let mut rows=tx.query(
+            "SELECT s.id IS NULL,s.hash FROM json_each(?) q LEFT JOIN sync_sizes s ON s.id=q.value ORDER BY q.key",
+            [serde_json::to_string(&ids)?]).await?;
         let mut prefix = Prefix {
             decisions: Vec::with_capacity(entries.len()),
             error: None,
         };
         for entry in entries {
-            statement.reset();
             let decision = async {
-                let mut rows = statement.query([entry.id.as_str()]).await?;
-                match rows.next().await? {
-                    None => Ok(true),
-                    Some(row) => {
-                        let hash = row.get::<Option<String>>(0)?;
-                        if hash.is_none() || hash == entry.hash {
-                            Ok(false)
-                        } else if entry.hash.is_none() {
-                            Ok(true)
-                        } else {
-                            Err(crate::mesh::failure::Kind::Conflict
-                                .error(format!("immutable record conflict: {}", entry.id)))
-                        }
-                    }
+                let row = rows
+                    .next()
+                    .await?
+                    .ok_or_else(|| Error::Invalid("missing inventory decision".into()))?;
+                if row.get::<i64>(0)? != 0 {
+                    return Ok(true);
+                }
+                let hash = row.get::<Option<String>>(1)?;
+                if hash.is_none() || hash == entry.hash {
+                    Ok(false)
+                } else if entry.hash.is_none() {
+                    Ok(true)
+                } else {
+                    Err(crate::mesh::failure::Kind::Conflict
+                        .error(format!("immutable record conflict: {}", entry.id)))
                 }
             }
             .await;
@@ -1245,6 +1331,99 @@ mod schema_tests {
                 .unwrap()
                 .envelope
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn needs_join_preserves_duplicates_and_the_first_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Replica::open(&dir.path().join("needs.db")).await.unwrap();
+        let original = item("é\"x");
+        r.apply(&original, None).await.unwrap();
+        r.db.execute("INSERT INTO tombstones VALUES('gone')", ())
+            .await
+            .unwrap();
+        let known = Entry {
+            id: original.id,
+            hash: original.envelope_hash,
+        };
+        let mut entries = vec![known.clone(); PAGE];
+        entries[1] = Entry {
+            id: "new".into(),
+            hash: None,
+        };
+        entries[2] = Entry {
+            id: "gone".into(),
+            hash: Some("other".into()),
+        };
+        entries[3].hash = None;
+        for at in [0, PAGE / 2, PAGE - 1] {
+            let mut request = entries.clone();
+            request[at].hash = Some("conflict".into());
+            let prefix = r.needs_page(&request).await.unwrap();
+            assert_eq!(prefix.decisions.len(), at);
+            assert!(prefix.error.is_some());
+            for (i, needed) in prefix.decisions.into_iter().enumerate() {
+                assert_eq!(needed, matches!(i, 1 | 3));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn receipts_only_skip_covered_ordinals_and_expire_on_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipt.db");
+        let r = Replica::open(&path).await.unwrap();
+        r.apply(&item("z"), None).await.unwrap();
+        let cutoff = r.source_snapshot().await.unwrap();
+        let first = r.issue_receipt("p", [0; 16], cutoff).await.unwrap();
+        assert_eq!(first.0, 0);
+        assert_eq!(
+            r.issue_receipt("other", first.1, cutoff).await.unwrap().0,
+            0
+        );
+        let (epoch, token) = r.checkpoint("p").await.unwrap();
+        assert_eq!(token, [0; 16]);
+        r.remember("p", epoch, first.1).await.unwrap();
+        r.finish().await.unwrap();
+        drop(r);
+        let r = Replica::open(&path).await.unwrap();
+        assert_eq!(r.checkpoint("p").await.unwrap().1, first.1);
+        for id in ["b", "a"] {
+            r.apply(&item(id), None).await.unwrap();
+        }
+        let end = r.source_snapshot().await.unwrap();
+        let (floor, next) = r.issue_receipt("p", first.1, end).await.unwrap();
+        assert_eq!(floor, cutoff);
+        r.apply(&item("aa"), None).await.unwrap();
+        let page = r
+            .inventory_range(false, None, None, Some(end), floor)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|e| e.entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        // Lost acknowledgement must never advance the receiver.
+        assert_eq!(r.issue_receipt("p", first.1, end).await.unwrap().0, 0);
+        assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, end);
+        r.db.execute("INSERT INTO tombstones VALUES('z')", ())
+            .await
+            .unwrap();
+        r.remember("p", epoch, next).await.unwrap();
+        assert_eq!(r.checkpoint("p").await.unwrap().1, [0; 16]);
+        assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, 0);
+        assert_eq!(
+            r.inventory_range(true, None, None, Some(end), end)
+                .await
+                .unwrap()
+                .entries[0]
+                .entry
+                .id,
+            "z"
         );
     }
 

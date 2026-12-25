@@ -543,6 +543,11 @@ Version 15 maps physical navigation trees and their physical members to canonica
 order, converting existing canonical members through the block order index.
 Version 16 gives packed fallback arrays an explicit row permutation, initially
 identity. Deleting the manifest also clears its permutation.
+Version 17 keeps the peer receipts described in LLP 0008, an inventory
+lineage stamp and an ordinal range index. Changing an inventory hash, ID or
+ordinal, deleting an item or backfilling an earlier ordinal clears receipts
+and changes the stamp transactionally. Promotion from staging with an unchanged
+hash preserves it. Keep no original bytes or item history in receipts.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 
