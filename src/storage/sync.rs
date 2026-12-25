@@ -103,7 +103,7 @@ pub struct Item {
     pub body_hash: Option<String>,
 }
 impl Item {
-    fn staged(id: &str, bytes: &[u8]) -> Result<Self> {
+    pub(super) fn staged(id: &str, bytes: &[u8]) -> Result<Self> {
         let item: Self = serde_json::from_slice(bytes)?;
         if item.id != id {
             return Err(Error::Invalid(
@@ -715,13 +715,13 @@ impl Replica {
             .map(|r| r.get::<Vec<u8>>(0))
             .transpose()?;
         drop(rows);
-        if let Some(bytes) = staged {
-            let previous = Item::staged(&item.id, &bytes)?;
+        if let Some(bytes) = &staged {
+            let previous = Item::staged(&item.id, bytes)?;
             previous.validate(None)?;
-            if previous.envelope.is_none() || previous.envelope_hash == item.envelope_hash {
+            if previous.envelope.is_none() {
                 return Ok(false);
             }
-            if item.envelope.is_some() {
+            if item.envelope.is_some() && previous.envelope_hash != item.envelope_hash {
                 return Err(crate::mesh::failure::Kind::Conflict.error(format!(
                     "immutable record conflict: {}",
                     crate::error::display_record_id(item.id.clone())?
@@ -752,6 +752,11 @@ impl Replica {
                         crate::error::display_record_id(item.id.clone())?
                     )))
                 };
+            }
+            // A duplicate staged original is a no-op only after checking
+            // the published hash. A new tombstone still replaces it.
+            if staged.is_some() {
+                return Ok(false);
             }
         }
         let before = tx.total_changes();
@@ -2455,6 +2460,11 @@ mod schema_tests {
                 .to_string()
                 .contains("immutable record conflict")
         );
+        let err = r.apply(&conflict, None).await.unwrap_err();
+        assert_eq!(
+            crate::mesh::failure::Kind::of(&err),
+            crate::mesh::failure::Kind::Conflict
+        );
         assert!(r.finish().await.is_err());
         r.db.execute(
             "UPDATE sync_incoming SET item=?",
@@ -2462,6 +2472,7 @@ mod schema_tests {
         )
         .await
         .unwrap();
+        assert!(!r.apply(&item("a"), None).await.unwrap());
         store.integrity().await.unwrap();
         r.apply(
             &Item {
@@ -2523,6 +2534,11 @@ mod schema_tests {
         )
         .await
         .unwrap();
+        let store = Store::open(&r.path).await.unwrap();
+        assert!(matches!(
+            store.reject_staged_id("live").await,
+            Err(Error::Json(_))
+        ));
         assert!(check_inventory(&r.db).await.is_err());
         assert!(r.get("live", None).await.is_err());
         assert!(r.finish().await.is_err());

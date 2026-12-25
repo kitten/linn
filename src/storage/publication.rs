@@ -248,13 +248,11 @@ impl Store {
     pub(super) async fn reject_staged_id(&self, id: &str) -> Result<()> {
         let mut rows = self
             .db
-            .query(
-                "SELECT json_extract(item,'$.envelope') IS NULL FROM sync_incoming WHERE id=?",
-                [id],
-            )
+            .query("SELECT item FROM sync_incoming WHERE id=?", [id])
             .await?;
         if let Some(row) = rows.next().await? {
-            return Err(Error::Invalid(if row.get::<i64>(0)? != 0 {
+            let item = sync::Item::staged(id, &row.get::<Vec<u8>>(0)?)?;
+            return Err(Error::Invalid(if item.validate(None)?.is_none() {
                 "record is forgotten".into()
             } else {
                 format!(

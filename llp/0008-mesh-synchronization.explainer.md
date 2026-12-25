@@ -2439,7 +2439,8 @@ tombstone. Reject missing fields before applying or forwarding the item.
 
 Require a staged item to match its complete staging key before delivery,
 deduplication, replacement or publication. Validate the existing payload
-before accepting its hash or tombstone. Roll back on mismatch without discarding the queue.
+before accepting its hash or tombstone. Check a duplicate staged original
+against the live immutable hash before treating it as a no-op. Roll back on mismatch without discarding the queue.
 During explicit integrity checks validate each staged item against its key
 and envelope independently of derived inventory sizes. Reject staged originals
 that conflict with a live immutable record, as publication would.
