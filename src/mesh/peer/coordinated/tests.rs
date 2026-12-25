@@ -2283,6 +2283,43 @@ async fn metadata_peers(
 
 #[tokio::test]
 #[ignore = "requires native loopback UDP"]
+async fn native_job_progress_filters_runs_and_observes_indexing_without_heartbeat() {
+    let keys: Vec<_> = (0..2).map(|_| iroh::SecretKey::generate()).collect();
+    let state = Membership {
+        head: "0".repeat(64),
+        service: "http://127.0.0.1:1".into(),
+        receipt_key: "0".repeat(64),
+        roots: BTreeSet::from([keys[0].public().to_string()]),
+        members: keys.iter().map(|key| key.public().to_string()).collect(),
+        revoked: Default::default(),
+        invitations: Default::default(),
+    };
+    let (peers, dispatchers) = metadata_peers(&keys[..1], &state).await;
+    let peer = &peers[0];
+    let run = "2".repeat(64);
+    let job = SignedRun::new(&peer.key, &state, run.clone()).unwrap();
+    peer.register(&job, None).unwrap();
+    assert!(peer.job_progress("unknown", None).is_none());
+    let (previous, first) = peer.job_progress(&run, None).unwrap();
+    assert!(!first.indexing);
+    assert!(peer.job_progress(&run, Some(previous)).is_none());
+    peer.store.indexing.store(true, Ordering::Release);
+    let (during, current) = peer.job_progress(&run, Some(previous)).unwrap();
+    assert_eq!(during.0, previous.0);
+    assert!(current.indexing);
+    assert!(peer.job_progress(&run, Some(during)).is_none());
+    peer.store.indexing.store(false, Ordering::Release);
+    assert_eq!(peer.job_progress(&run, Some(during)).unwrap().0, previous);
+    peer.phase(&run, Phase::Complete, &mut first.report.clone());
+    assert!(peer.job_progress(&run, None).is_none());
+    peer.shutdown().await.unwrap();
+    for task in dispatchers {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires native loopback UDP"]
 async fn native_admission_reports_more_than_eight_passive_cohort_hints() {
     let keys: Vec<_> = (0..11).map(|_| iroh::SecretKey::generate()).collect();
     let state = Membership {

@@ -13,6 +13,8 @@ pub struct Transport {
 pub struct Job {
     pub id: String,
     pub phase: Phase,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
     pub report: Report,
 }
 

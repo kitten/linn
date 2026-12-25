@@ -62,6 +62,22 @@ impl Drop for Entry {
     }
 }
 impl Entry {
+    fn status(&self, id: &str, indexing: bool) -> Option<super::status::Job> {
+        if self.phase.is_terminal()
+            || self
+                .coordinated
+                .as_ref()
+                .is_some_and(|node| node.idle_stamp().is_some())
+        {
+            return None;
+        }
+        Some(super::status::Job {
+            id: id.into(),
+            phase: self.phase,
+            indexing,
+            report: self.report.clone(),
+        })
+    }
     fn advance_round(&mut self, round: u8) -> Result<()> {
         if !matches!(round, 1 | 2)
             || round < self.data_round
@@ -294,30 +310,31 @@ impl Peer {
     pub(crate) fn running(&self) -> bool {
         !self.stopped.load(Ordering::Acquire)
     }
-    pub(crate) fn job_revision(&self, run: &str) -> Option<u64> {
-        self.runs
-            .lock()
-            .unwrap()
-            .get(run)
-            .map(|entry| entry.progress.revision())
+    pub(crate) fn job_progress(
+        &self,
+        run: &str,
+        previous: Option<(u64, bool)>,
+    ) -> Option<((u64, bool), super::status::Job)> {
+        let runs = self.runs.lock().unwrap();
+        let entry = runs.get(run)?;
+        let current = (
+            entry.progress.revision(),
+            self.store.indexing.load(Ordering::Acquire),
+        );
+        if previous == Some(current) {
+            return None;
+        }
+        Some((current, entry.status(run, current.1)?))
     }
     pub(crate) fn status(&self) -> super::status::Transport {
         use iroh::Watcher;
-        let runs = self.runs.lock().unwrap();
-        let jobs: Vec<_> = runs
+        let indexing = self.store.indexing.load(Ordering::Acquire);
+        let jobs = self
+            .runs
+            .lock()
+            .unwrap()
             .iter()
-            .filter(|(_, entry)| {
-                !entry.phase.is_terminal()
-                    && entry
-                        .coordinated
-                        .as_ref()
-                        .is_none_or(|node| node.idle_stamp().is_none())
-            })
-            .map(|(id, entry)| super::status::Job {
-                id: id.clone(),
-                phase: entry.phase,
-                report: entry.report.clone(),
-            })
+            .filter_map(|(id, entry)| entry.status(id, indexing))
             .collect();
         super::status::Transport {
             ready: !self.stopped.load(Ordering::Acquire),

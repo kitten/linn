@@ -415,9 +415,11 @@ async fn synchronize(
             tokio::select! {
                 result = &mut sync => return result,
                 _ = tick.tick() => {
-                    if let Some(job) = peer.status().jobs.into_iter().find(|job| job.id == run) {
-                        let current = peer.job_revision(&run);
-                        if current != revision && progress.try_send(Progress::Sync(job)).is_ok() { revision = current; }
+                    if let Ok(slot) = progress.try_reserve()
+                        && let Some((current,job)) = peer.job_progress(&run,revision)
+                    {
+                        slot.send(Progress::Sync(job));
+                        revision = Some(current);
                     }
                 }
             }

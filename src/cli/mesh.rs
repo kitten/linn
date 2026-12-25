@@ -266,7 +266,11 @@ impl ProgressRenderer {
                 "Joined the mesh. Starting the requested first sync.".into(),
             ),
             crate::mesh::status::Progress::Sync(job) => (
-                job.phase as u8 + 1,
+                if job.indexing {
+                    u8::MAX
+                } else {
+                    job.phase as u8 + 1
+                },
                 if self.human {
                     human_progress_line(job)
                 } else {
@@ -433,6 +437,11 @@ fn progress_line(job: &crate::mesh::status::Job) -> String {
         Phase::Failed => ("Sync failed", r.distributed.len()),
         Phase::Cancelled => ("Sync cancelled", r.distributed.len()),
     };
+    let indexing = if job.indexing {
+        "; indexing received changes"
+    } else {
+        ""
+    };
     let traversal = r.traversal.as_ref().map_or(String::new(), |state| {
         format!(
             "; round {}, L{}, direct {}, {} reached, {} contacts pending{}",
@@ -453,7 +462,7 @@ fn progress_line(job: &crate::mesh::status::Job) -> String {
         )
     });
     format!(
-        "{action}: {count}/{} peers (includes this peer); changes applied here: {}{traversal}",
+        "{action}: {count}/{} peers (includes this peer); changes applied here: {}{indexing}{traversal}",
         r.cohort.len(),
         r.received
     )
@@ -463,6 +472,7 @@ fn human_progress_line(job: &crate::mesh::status::Job) -> String {
     use crate::mesh::jobs::Phase;
     let r = &job.report;
     let action = match job.phase {
+        _ if job.indexing => "Indexing received changes",
         Phase::Collecting => "Receiving changes",
         Phase::Collected => "Received changes",
         Phase::Distributing => "Sharing changes",
@@ -1276,6 +1286,7 @@ mod tests {
     fn human_progress_keeps_transfer_counters_in_every_phase() {
         let mut job = Job {
             id: String::new(),
+            indexing: false,
             phase: Phase::Collecting,
             report: Report {
                 sent: 6,
@@ -1287,6 +1298,16 @@ mod tests {
             human_progress_line(&job),
             "Receiving changes (changes: 6 sent / 5 received)"
         );
+        let old = serde_json::to_value(&job).unwrap();
+        assert!(old.get("indexing").is_none());
+        assert!(!serde_json::from_value::<Job>(old).unwrap().indexing);
+        job.indexing = true;
+        assert_eq!(
+            human_progress_line(&job),
+            "Indexing received changes (changes: 6 sent / 5 received)"
+        );
+        assert!(progress_line(&job).contains("indexing received changes"));
+        job.indexing = false;
         job.phase = Phase::Complete;
         assert_eq!(
             human_progress_line(&job),
@@ -1401,6 +1422,7 @@ mod tests {
         assert!(!text.contains("up to date"));
         let line = progress_line(&Job {
             id: String::new(),
+            indexing: false,
             phase: Phase::Collecting,
             report,
         });
@@ -1592,6 +1614,7 @@ mod progress_tests {
         let now = Instant::now();
         let mut job = Job {
             id: String::new(),
+            indexing: false,
             phase: Phase::Collecting,
             report: Report {
                 traversal: Some(Box::new(Traversal {

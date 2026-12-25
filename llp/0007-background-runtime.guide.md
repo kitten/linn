@@ -75,6 +75,9 @@ the existing request connection. Use a two-event queue, dropping intermediate
 sync snapshots when full; admission is queued before snapshots and drained before
 the final result. Event writes have the ordinary response deadline. A slow or
 closed client cannot create an unbounded queue or block the store lane on progress.
+Reserve queue space before sampling a job. Compare the requested run revision
+and local indexing state before copying its report. The optional indexing
+flag defaults to false and has no effect on mesh deadlines or job state.
 Clients render events and do not poll status to follow their own command.
 Mesh metadata replies drain outside the store lane, retaining bounded delivery
 waits for shutdown. Original-data replies and peer chunks retain their existing

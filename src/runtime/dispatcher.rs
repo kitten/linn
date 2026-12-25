@@ -57,7 +57,8 @@ pub(super) async fn run(
     let mut draining = false;
     let mut workers = tokio::task::JoinSet::new();
     let mut deliveries = tokio::task::JoinSet::new();
-    let (mesh_store, mut mesh_steps) = crate::mesh::store::channel();
+    let (mut mesh_store, mut mesh_steps) = crate::mesh::store::channel();
+    mesh_store.indexing = read_barrier.indexing.clone();
     dispatcher.app.mesh_buffers = Some(mesh_store.buffers.clone());
     let (transport, mut transport_task) =
         mesh_driver::Driver::start(mesh_store.clone(), &network, mesh_startup);

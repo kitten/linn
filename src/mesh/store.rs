@@ -161,6 +161,7 @@ impl Reply {
 pub(crate) struct Handle {
     sender: tokio::sync::mpsc::Sender<Job>,
     pub(crate) changes: Arc<Changes>,
+    pub(crate) indexing: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) buffers: Arc<super::buffers::Buffers>,
 }
 pub(crate) fn channel() -> (Handle, tokio::sync::mpsc::Receiver<Job>) {
@@ -169,6 +170,7 @@ pub(crate) fn channel() -> (Handle, tokio::sync::mpsc::Receiver<Job>) {
         Handle {
             sender,
             changes: Arc::default(),
+            indexing: Arc::default(),
             buffers: Arc::default(),
         },
         receiver,

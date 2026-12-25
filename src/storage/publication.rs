@@ -1,6 +1,7 @@
 //! Shared publication and secure-forget primitives.
 //! @ref LLP 0001#native-persistence
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Internal helpers join the owning publication. Any helper error propagates
 /// to that owner, whose transaction guard rolls back the complete replacement.
@@ -93,7 +94,14 @@ pub(crate) struct LiveLinks {
     pub publication: Vec<u8>,
     pub links: Arc<HashMap<String, HashSet<String>>>,
 }
+pub(super) struct Indexing<'a>(&'a AtomicBool);
+impl Drop for Indexing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 pub(crate) struct Publication {
+    pub(crate) indexing: Arc<AtomicBool>,
     gate: tokio::sync::RwLock<Option<LiveLinks>>,
     reader: std::sync::Mutex<Option<Store>>,
 }
@@ -106,11 +114,16 @@ impl std::ops::Deref for Publication {
 pub(crate) type ReadBarrier = Arc<Publication>;
 pub(crate) fn read_barrier() -> ReadBarrier {
     Arc::new(Publication {
+        indexing: Arc::default(),
         gate: tokio::sync::RwLock::new(None),
         reader: std::sync::Mutex::new(None),
     })
 }
 impl Publication {
+    pub(super) fn begin_indexing(&self) -> Indexing<'_> {
+        self.indexing.store(true, Ordering::Release);
+        Indexing(&self.indexing)
+    }
     pub(crate) fn take_reader(&self) -> Option<Store> {
         self.reader.lock().unwrap().take()
     }
@@ -326,9 +339,12 @@ mod tests {
                 .await
                 .is_err()
         );
-        let replica = sync::Replica::open(&path).await.unwrap();
+        let mut replica = sync::Replica::open(&path).await.unwrap();
+        let barrier = read_barrier();
+        replica.read_barrier = Some(barrier.clone());
         replica.db.execute_batch("CREATE TRIGGER reject_catalog BEFORE INSERT ON record_read_index BEGIN SELECT RAISE(ABORT,'injected publication failure'); END;").await.unwrap();
         assert!(replica.finish().await.is_err());
+        assert!(!barrier.indexing.load(Ordering::Acquire));
         assert_eq!(count(&reader.db, "records").await, 1);
         assert_eq!(count(&reader.db, "sync_incoming").await, 1);
         assert!(!reader.publication_current().await.unwrap());

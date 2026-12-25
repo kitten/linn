@@ -631,6 +631,10 @@ impl Replica {
                 let _publication = barrier.write().await;
                 barrier.clear_reader();
             }
+            let _indexing = self
+                .read_barrier
+                .as_ref()
+                .map(|barrier| barrier.begin_indexing());
             let database = Builder::new_local(&self.path).build().await?;
             let mut store = Store::open_connection(database, self.db.clone(), true).await?;
             store

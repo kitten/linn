@@ -152,6 +152,11 @@ on stderr from typed events. It does not add progress to routine startup, search
 add or rebuild operations. Plain, JSON and unknown-width output remains deduplicated
 line-based stderr text, with no generated cursor controls.
 
+Show “Indexing received changes” while the local writer constructs a
+replica publication. This store-wide activity can serve several active runs.
+Keep the transfer counts and underlying job phase intact. Sampling a changed
+indexing flag does not advance network progress or reset an idle deadline.
+
 For human presentation with known native width, own at most one physical row.
 Generated phase/count messages use ASCII with a one-column Braille spinner; peer
 names can contain Unicode. Fit within width minus one display column using
