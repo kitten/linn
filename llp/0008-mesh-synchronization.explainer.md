@@ -2424,7 +2424,9 @@ whole record, not its span. Unknown references are errors; known records
 excluded by another filter yield no item. References use the ordinary
 caller-scope resolution rule.
 
-Selection is a consistent SQL snapshot. References and lifecycle edges do not
+Selection is a consistent SQL snapshot. Before applying metadata filters,
+reject missing headers or eligibility rows for candidate originals. Never
+silently omit them from a bundle. References and lifecycle edges do not
 implicitly export other bodies. A history selection containing a closed or
 superseded record must also contain at least one accepted envelope or child
 that keeps it hidden; otherwise fail and request a broader selection. A stale

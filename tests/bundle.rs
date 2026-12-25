@@ -574,3 +574,42 @@ async fn import_reports_original_writers_and_keeps_deletion_markers_unattributed
         );
     }
 }
+
+#[tokio::test]
+async fn missing_catalog_rows_cannot_silently_shorten_a_backup() {
+    for table in ["record_headers", "record_read_index"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("incomplete.db");
+        let mut store = Store::build(
+            &path,
+            vec![
+                record(json!({"id":"a","body":"First original."})),
+                record(json!({"id":"b","body":"Second original."})),
+            ],
+        )
+        .await
+        .unwrap();
+        let db = libsql::Builder::new_local(&path).build().await.unwrap();
+        db.connect()
+            .unwrap()
+            .execute(&format!("DELETE FROM {table} WHERE record='a'"), ())
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut filter = selection();
+        for all_states in [false, true] {
+            filter.all_states = all_states;
+            let error = store.export_bundle(&filter, &mut bytes).await.unwrap_err();
+            assert!(error.to_string().contains("index:rebuild"), "{error}");
+            assert!(bytes.is_empty());
+        }
+        filter.ids = vec!["b".into()];
+        store.export_bundle(&filter, &mut bytes).await.unwrap();
+        assert_eq!(ids(&bytes), ["b"]);
+        bytes.clear();
+        filter.ids.clear();
+        store.rebuild().await.unwrap();
+        store.export_bundle(&filter, &mut bytes).await.unwrap();
+        assert_eq!(ids(&bytes), ["a", "b"]);
+    }
+}

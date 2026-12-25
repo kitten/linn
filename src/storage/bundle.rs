@@ -91,6 +91,24 @@ impl Store {
             drop(pending);
             tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS export_ids(id TEXT PRIMARY KEY); DELETE FROM export_ids; CREATE TEMP TABLE IF NOT EXISTS export_selected(id TEXT PRIMARY KEY); DELETE FROM export_selected;").await?;
             for id in &selection.ids { tx.execute("INSERT OR IGNORE INTO export_ids VALUES(?)", [id.as_str()]).await?; }
+            // An inner join must never make a damaged catalog look like a
+            // smaller, valid backup. Check before filtering or emitting bytes.
+            let candidates = if selection.ids.is_empty() {
+                "records r"
+            } else {
+                "export_ids e CROSS JOIN records r ON r.id=e.id"
+            };
+            let mut missing = tx.query(&format!(
+                "SELECT 1 FROM {candidates}
+                 LEFT JOIN record_headers h ON h.record=r.id
+                 LEFT JOIN record_read_index i ON i.record=r.id
+                 WHERE h.data IS NULL OR h.body_bytes IS NULL
+                    OR i.eligible IS NULL OR i.expires IS NULL LIMIT 1"
+            ), ()).await?;
+            if missing.next().await?.is_some() {
+                return Err(invalid("index publication incomplete; run linn index:rebuild"));
+            }
+            drop(missing);
             let mut sql = String::from("INSERT INTO export_selected SELECT r.id FROM records r JOIN record_headers h ON h.record=r.id JOIN record_read_index i ON i.record=r.id WHERE 1");
             let mut values: Vec<libsql::Value> = Vec::new();
             if !selection.all_states {
