@@ -2433,6 +2433,10 @@ Explicit tombstone IDs can be exported with `--all-states --id` when no scope,
 kind or since filter is supplied. Other exports omit tombstones. Export is a
 snapshot, not ongoing deletion delivery; use sync for that purpose.
 
+Require all four Item fields in bundles, replica frames and durable staging.
+Only explicit nulls for envelope, envelope_hash and body_hash denote a
+tombstone. Reject missing fields before applying or forwarding the item.
+
 Require a staged item to match its complete staging key before delivery,
 replacement or publication. Roll back on mismatch without discarding the queue.
 During explicit integrity checks validate each staged item against its key

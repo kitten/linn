@@ -207,6 +207,16 @@ fn cli(db: &std::path::Path, args: &[&str], input: Option<&[u8]>) -> std::proces
     child.wait_with_output().unwrap()
 }
 
+#[test]
+fn bundle_rejects_id_only_item_even_with_a_valid_digest() {
+    let line = "{\"type\":\"item\",\"item\":{\"id\":\"live\"}}\n";
+    let digest = linn::storage::record::hash(line.as_bytes());
+    let bytes = format!(
+        "{{\"format\":\"linn-export\",\"version\":1}}\n{line}{{\"type\":\"end\",\"count\":1,\"sha256\":\"{digest}\"}}\n"
+    );
+    assert!(stage(&mut Cursor::new(bytes)).is_err());
+}
+
 #[tokio::test]
 async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
     let dir = tempfile::tempdir().unwrap();

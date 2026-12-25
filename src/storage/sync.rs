@@ -92,9 +92,14 @@ pub struct Prefix<T> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
+    // Serde normally treats missing Option fields as null. Require the
+    // complete wire shape so omission never authorizes a permanent erasure.
     /// None is a permanent tombstone; otherwise the exact serialized envelope.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub envelope: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub envelope_hash: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub body_hash: Option<String>,
 }
 impl Item {
@@ -2097,6 +2102,55 @@ mod schema_tests {
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, end);
         r.rebuild().await.unwrap();
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, 0);
+    }
+
+    #[tokio::test]
+    async fn missing_item_fields_never_authorize_erasure() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Replica::open(&dir.path().join("missing.db")).await.unwrap();
+        r.apply(&item("live"), None).await.unwrap();
+        r.finish().await.unwrap();
+        let tombstone = serde_json::json!({
+            "id":"live", "envelope":null, "envelope_hash":null, "body_hash":null
+        });
+        for key in ["envelope", "envelope_hash", "body_hash"] {
+            let mut incomplete = tombstone.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Item>(incomplete).is_err(), "{key}");
+        }
+        r.db.execute(
+            "INSERT INTO sync_incoming VALUES('live',?)",
+            [br#"{"id":"live"}"#.to_vec()],
+        )
+        .await
+        .unwrap();
+        assert!(check_inventory(&r.db).await.is_err());
+        assert!(r.get("live", None).await.is_err());
+        assert!(r.finish().await.is_err());
+        assert!(r.rebuild().await.is_err());
+        let mut rows =
+            r.db.query(
+                "SELECT 1 FROM records JOIN sync_incoming USING(id)
+            WHERE id='live' AND NOT EXISTS(SELECT 1 FROM tombstones)",
+                (),
+            )
+            .await
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_some());
+        drop(rows);
+        r.db.execute("DELETE FROM sync_incoming", ()).await.unwrap();
+        r.apply(&serde_json::from_value(tombstone).unwrap(), None)
+            .await
+            .unwrap();
+        r.finish().await.unwrap();
+        assert!(
+            r.get("live", None)
+                .await
+                .unwrap()
+                .unwrap()
+                .envelope
+                .is_none()
+        );
     }
 
     #[tokio::test]
