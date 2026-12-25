@@ -1212,7 +1212,10 @@ resume field on the first request and receipt on the first page. Old peers
 ignore these fields. Always exchange tombstones first and in full. Zero,
 unknown, mismatched or unsupported receipts start from the full original
 inventory. Match only the authenticated peer's issued receipt and snapshot
-cutoff. Send later ordinals through the current cutoff in ID order with the
+cutoff. Store a local checksum over the token, peer, cutoff and lineage.
+Treat unverified receipts as a cache miss. Explicit reconstruction resets
+both directions and rotates the lineage, invalidating in-flight acknowledgements.
+Send later ordinals through the current cutoff in ID order with the
 same page, size, conflict, Get, Apply and Finish checks. Never use receipts
 for final deltas or their full fallback. Return a receipt on a future pull
 only after all pages, all requested bodies, remote Finish and local durable

@@ -167,6 +167,48 @@ impl Additions {
     }
 }
 
+// Persist a checksum beside the opaque wire token. An inconsistent local
+// cutoff, peer or lineage must never authorize skipping inventory.
+fn issued_bytes(peer: &str, epoch: [u8; 16], cutoff: u64, token: [u8; 16]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(epoch)
+        .chain_update(cutoff.to_le_bytes())
+        .chain_update(token)
+        .chain_update(peer.as_bytes())
+        .finalize();
+    [token.as_slice(), digest.as_slice()].concat()
+}
+
+fn verified_receipt(row: &libsql::Row, peer: &str, epoch: [u8; 16]) -> Option<(u64, [u8; 16])> {
+    let bytes = row.get::<Vec<u8>>(0).ok()?;
+    let cutoff = u64::try_from(row.get::<i64>(1).ok()?).ok()?;
+    let token = bytes.get(..16)?.try_into().ok()?;
+    (token != [0; 16] && issued_bytes(peer, epoch, cutoff, token) == bytes)
+        .then_some((cutoff, token))
+}
+
+pub(super) async fn check_inventory(db: &Connection) -> Result<()> {
+    let mut rows=db.query("SELECT EXISTS(SELECT id,hash,scope,frame_bytes,envelope_bytes FROM sync_sizes EXCEPT SELECT * FROM sync_size_source)
+      OR EXISTS(SELECT * FROM sync_size_source EXCEPT SELECT id,hash,scope,frame_bytes,envelope_bytes FROM sync_sizes)
+      OR NOT EXISTS(SELECT 1 FROM sync_lineage WHERE singleton=1 AND typeof(stamp)='blob' AND length(stamp)=16)
+      OR EXISTS(SELECT 1 FROM sync_receipts WHERE (issued IS NULL)!=(cutoff IS NULL) OR
+        (received IS NOT NULL AND (typeof(received)!='blob' OR length(received)!=16)))",()).await?;
+    if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
+        return Err(Error::Invalid("sync inventory coverage mismatch".into()));
+    }
+    drop(rows);
+    let mut rows=db.query("SELECT issued,cutoff,peer,stamp,(SELECT coalesce(max(ordinal),0) FROM sync_sizes) FROM sync_receipts CROSS JOIN sync_lineage WHERE issued IS NOT NULL",()).await?;
+    while let Some(row) = rows.next().await? {
+        if verified_receipt(&row, &row.get::<String>(2)?, receipt_bytes(&row, 3)?).is_none()
+            || row.get::<i64>(1)? > row.get::<i64>(4)?
+        {
+            return Err(Error::Invalid("invalid inventory receipt".into()));
+        }
+    }
+    Ok(())
+}
+
 fn receipt_bytes(row: &libsql::Row, index: i32) -> Result<[u8; 16]> {
     row.get::<Vec<u8>>(index)?
         .try_into()
@@ -303,7 +345,7 @@ impl Replica {
     }
     pub(crate) async fn checkpoint(&self, peer: &str) -> Result<([u8; 16], [u8; 16])> {
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
-        let mut rows=tx.query("SELECT stamp,coalesce(received,zeroblob(16)) FROM sync_lineage LEFT JOIN sync_receipts ON peer=?", [peer]).await?;
+        let mut rows=tx.query("SELECT stamp,CASE WHEN typeof(received)='blob' AND length(received)=16 THEN received ELSE zeroblob(16) END FROM sync_lineage LEFT JOIN sync_receipts ON peer=?", [peer]).await?;
         let row = rows
             .next()
             .await?
@@ -329,29 +371,33 @@ impl Replica {
         cutoff: u64,
     ) -> Result<(u64, [u8; 16])> {
         let tx = self.transaction(TransactionBehavior::Immediate).await?;
-        let mut rows = tx
-            .query(
-                "SELECT issued,cutoff FROM sync_receipts WHERE peer=? AND issued IS NOT NULL",
-                [peer],
-            )
-            .await?;
+        let mut rows=tx.query("SELECT issued,cutoff,stamp,randomblob(16) FROM sync_lineage LEFT JOIN sync_receipts ON peer=?", [peer]).await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| Error::Invalid("missing inventory lineage".into()))?;
+        let epoch = receipt_bytes(&row, 2)?;
         let mut floor = 0;
-        if let Some(row) = rows.next().await? {
-            let issued = receipt_bytes(&row, 0)?;
-            let previous = row.get::<i64>(1)? as u64;
-            if issued == received && received != [0; 16] && previous <= cutoff {
+        if let Some((previous, issued)) = verified_receipt(&row, peer, epoch) {
+            if issued == received && previous <= cutoff {
                 floor = previous;
             }
             if previous == cutoff {
                 return Ok((floor, issued));
             }
         }
+        let issued = receipt_bytes(&row, 3)?;
         drop(rows);
-        let mut rows=tx.query("INSERT INTO sync_receipts(peer,issued,cutoff) VALUES(?,randomblob(16),?)
-            ON CONFLICT(peer) DO UPDATE SET issued=excluded.issued,cutoff=excluded.cutoff RETURNING issued",
-            params![peer,cutoff as i64]).await?;
-        let issued = receipt_bytes(&rows.next().await?.unwrap(), 0)?;
-        drop(rows);
+        tx.execute(
+            "INSERT INTO sync_receipts(peer,issued,cutoff) VALUES(?,?,?)
+            ON CONFLICT(peer) DO UPDATE SET issued=excluded.issued,cutoff=excluded.cutoff",
+            params![
+                peer,
+                issued_bytes(peer, epoch, cutoff, issued),
+                cutoff as i64
+            ],
+        )
+        .await?;
         tx.commit().await?;
         Ok((floor, issued))
     }
@@ -646,7 +692,9 @@ impl Replica {
         let tx = self.transaction(TransactionBehavior::Immediate).await?;
         if force {
             tx.execute_batch(
-                "INSERT INTO sync_sizes(id,hash,scope,frame_bytes,envelope_bytes) SELECT * FROM sync_size_source WHERE true ON CONFLICT(id) DO UPDATE SET hash=excluded.hash,scope=excluded.scope,frame_bytes=excluded.frame_bytes,envelope_bytes=excluded.envelope_bytes; DELETE FROM sync_sizes WHERE NOT EXISTS(SELECT 1 FROM sync_size_source s WHERE s.id=sync_sizes.id);",
+                "DELETE FROM sync_receipts;
+                INSERT OR REPLACE INTO sync_lineage VALUES(1,randomblob(16));
+                INSERT INTO sync_sizes(id,hash,scope,frame_bytes,envelope_bytes) SELECT * FROM sync_size_source WHERE true ON CONFLICT(id) DO UPDATE SET hash=excluded.hash,scope=excluded.scope,frame_bytes=excluded.frame_bytes,envelope_bytes=excluded.envelope_bytes; DELETE FROM sync_sizes WHERE NOT EXISTS(SELECT 1 FROM sync_size_source s WHERE s.id=sync_sizes.id);",
             )
             .await?;
         }
@@ -1517,6 +1565,40 @@ mod schema_tests {
                 assert_eq!(needed, matches!(i, 1 | 3));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn damaged_cutoff_cannot_skip_an_unseen_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damage.db");
+        let r = Replica::open(&path).await.unwrap();
+        r.apply(&item("a"), None).await.unwrap();
+        r.finish().await.unwrap();
+        let (_, token) = r
+            .issue_receipt("p", [0; 16], r.source_snapshot().await.unwrap())
+            .await
+            .unwrap();
+        r.apply(&item("b"), None).await.unwrap();
+        r.finish().await.unwrap();
+        let end = r.source_snapshot().await.unwrap();
+        r.db.execute("UPDATE sync_receipts SET cutoff=?", [end as i64])
+            .await
+            .unwrap();
+        assert!(Store::open(&path).await.unwrap().integrity().await.is_err());
+        let (floor, next) = r.issue_receipt("p", token, end).await.unwrap();
+        assert_eq!(floor, 0);
+        assert_ne!(next, token);
+        assert_eq!(
+            r.inventory_range(false, None, None, Some(end), floor)
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            2
+        );
+        assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, end);
+        r.rebuild().await.unwrap();
+        assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, 0);
     }
 
     #[tokio::test]

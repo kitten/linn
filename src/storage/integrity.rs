@@ -102,6 +102,7 @@ impl Store {
         drop(rows);
         navigation.check(&snapshot).await?;
         check_catalog(&snapshot).await?;
+        sync::check_inventory(&snapshot).await?;
         check_pos(&snapshot).await?;
         self.check_fallback_coverage().await?;
         self.db
