@@ -119,7 +119,7 @@ impl Store {
             .db
             .query(
                 "SELECT n.surface,s.df,(SELECT min(o.id) FROM nav_block_words w
-             JOIN block_order o ON o.physical=w.block WHERE w.word=s.word)
+             CROSS JOIN block_order o ON o.physical=w.block WHERE w.word=s.word)
              FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
                 (),
             )

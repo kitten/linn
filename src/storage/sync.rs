@@ -755,7 +755,7 @@ mod schema_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("incremental.db");
         let records = ["b","d"].into_iter().map(|id| serde_json::from_value(serde_json::json!({
-            "id":id, "body":format!("# Cache policy {id}\nCache invalidation uses CacheKey01. Check the second sentence here.\n## More\n{}","Several additional words about storage. ".repeat(50))
+            "id":id, "body":format!("# Cache policy {id}\n[Existing target](b) Cache invalidation uses CacheKey01. Check the second sentence here.\n## More\n{}","Several additional words about storage. ".repeat(50))
         })).unwrap()).collect();
         drop(Store::build(&path, records).await.unwrap());
         let replica = Replica::open(&path).await.unwrap();
@@ -811,6 +811,10 @@ mod schema_tests {
                      BEGIN SELECT RAISE(ABORT,'stable pos'); END;
                      CREATE TEMP TRIGGER stable_headers BEFORE DELETE ON main.record_headers
                      BEGIN SELECT RAISE(ABORT,'stable header'); END;
+                     CREATE TEMP TRIGGER stable_surface BEFORE DELETE ON main.nav_surface
+                     BEGIN SELECT RAISE(ABORT,'stable surface'); END;
+                     CREATE TEMP TRIGGER stable_links BEFORE DELETE ON main.nav_links
+                     BEGIN SELECT RAISE(ABORT,'stable links'); END;
                      CREATE TEMP TRIGGER stable_nav BEFORE DELETE ON main.nav_blocks
                      BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
                      CREATE TEMP TRIGGER stable_catalog BEFORE DELETE ON main.record_read_index
@@ -849,7 +853,7 @@ mod schema_tests {
             replica
                 .db
                 .execute_batch(
-                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog;",
+                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
                 )
                 .await
                 .unwrap();

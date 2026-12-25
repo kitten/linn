@@ -976,9 +976,9 @@ impl Store {
                 previous.push((row.get::<i64>(0)?, row.get::<String>(1)?));
             }
         } else {
-            tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_sections; DELETE FROM nav_blocks; DELETE FROM nav_lexemes;").await?;
+            tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_sections; DELETE FROM nav_blocks; DELETE FROM nav_lexemes; DELETE FROM nav_surface; DELETE FROM nav_links;").await?;
         }
-        tx.execute_batch("DELETE FROM nav_surface; DELETE FROM nav_tree_rows; DELETE FROM nav_trees; DELETE FROM nav_links; DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;").await?;
+        tx.execute_batch("DELETE FROM nav_tree_rows; DELETE FROM nav_trees; DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;").await?;
         let mut lexemes: HashMap<&str, i64> =
             previous.iter().map(|(id, s)| (s.as_str(), *id)).collect();
         let existing = previous.len() as i64;
@@ -1002,7 +1002,13 @@ impl Store {
             insert.execute(params![id, word, query::norm(word)]).await?;
             insert.reset();
         }
-        let insert = tx.prepare("INSERT INTO nav_surface VALUES(?,?,?)").await?;
+        let insert = tx
+            .prepare(
+                "INSERT INTO nav_surface VALUES(?,?,?)
+            ON CONFLICT(word) DO UPDATE SET df=excluded.df,ord=excluded.ord
+            WHERE df<>excluded.df OR ord<>excluded.ord",
+            )
+            .await?;
         for (order, word) in self.word_order.iter().enumerate() {
             insert
                 .execute(params![
@@ -1103,7 +1109,9 @@ impl Store {
                 }
             }
         }
-        let link = tx.prepare("INSERT INTO nav_links VALUES(?,?)").await?;
+        let link = tx
+            .prepare("INSERT INTO nav_links VALUES(?,?) ON CONFLICT(source,target) DO NOTHING")
+            .await?;
         for (source, targets) in self.links.iter() {
             for target in targets {
                 link.execute(params![source.as_str(), target.as_str()])

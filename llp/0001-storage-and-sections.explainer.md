@@ -930,7 +930,8 @@ earlier targets), expiry totals, trees, links and global fallback projections.
 With a certified base, read existing headers and block metadata, parse only
 inserted originals and load old link sources by the partial index to resolve
 new targets. Merge prior surface counts and first-block order with new surface
-occurrences. Resolve eligibility, trees and expiry against the complete
+occurrences. Update only changed surface rows and add newly resolved links.
+Resolve eligibility, trees and expiry against the complete
 metadata. Merge forms and sentence occurrences by canonical block, preserving
 within-block order and duplicates. Reuse exact form and beam rows by input
 text, and sentence dictionary rows by immutable block occurrence. Recompute
