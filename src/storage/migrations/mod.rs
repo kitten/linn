@@ -104,6 +104,15 @@ async fn apply_steps(db: &Connection, steps: &[&str]) -> Result<()> {
         let current = version(&tx).await?;
         supported(current, steps.len())?;
         for (index, sql) in steps.iter().enumerate().skip(current) {
+            // Repair legacy canonical membership before version 15 uses
+            // negative keys as scratch space and remaps to physical IDs.
+            if index + 1 == 15 {
+                tx.execute(
+                    "DELETE FROM nav_tree_rows WHERE block NOT IN (SELECT id FROM block_order)",
+                    (),
+                )
+                .await?;
+            }
             // Version 22 deliberately discards the combined replica marker.
             // Capture its POS proof before that step, only when the same
             // transaction also installs version 24's invalidation triggers.
@@ -341,6 +350,34 @@ mod tests {
                 serde_json::to_vec(&validity).unwrap()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn orphan_tree_member_cannot_block_physical_remapping() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap()
+            .connect()
+            .unwrap();
+        apply_steps(&db, &MIGRATIONS[..14]).await.unwrap();
+        db.execute_batch(
+            "INSERT INTO block_order VALUES(1,2);
+            INSERT INTO nav_trees VALUES(0,0,'a');
+            INSERT INTO nav_tree_rows VALUES(0,0,1),(0,0,2),(0,0,-2);",
+        )
+        .await
+        .unwrap();
+        apply(&db).await.unwrap();
+        let mut rows = db
+            .query("SELECT block FROM nav_tree_rows", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            2
+        );
+        assert!(rows.next().await.unwrap().is_none());
     }
 
     #[tokio::test]

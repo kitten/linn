@@ -566,6 +566,8 @@ and changes the stamp transactionally. Promotion from staging with an unchanged
 hash preserves it. Keep no original bytes or item history in receipts.
 Version 18 indexes the first physical block of each surface in canonical
 order. Backfill by canonical position and retire entries with their surfaces.
+Before applying version 15, discard orphan tree memberships whose canonical
+block has no mapping, so they cannot collide with temporary or final keys.
 Version 19 keys section means by physical block and exposes canonical block
 IDs through ordered_means. Remap prior keys through a disjoint negative
 range. Retire obsolete means and beam terms and update only changed rows.
