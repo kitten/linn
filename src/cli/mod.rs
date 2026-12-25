@@ -672,7 +672,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                             presentation::command()
                         ))
                     );
-                } else {
+                } else if !call.cards.is_empty() {
                     outln!("{}", style.quiet("No more results for this search."));
                 }
             }
@@ -690,7 +690,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
             } else {
                 outln!(
                     "{}{}",
-                    style.title(&s.label),
+                    style.title(display_label(&s.label)),
                     if s.heading.is_empty() {
                         String::new()
                     } else {
@@ -759,15 +759,23 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                     };
                     let author = list_author_suffix(r.writer.as_deref(), local_writer.as_deref());
                     let id = display_record_id(r.record)?;
+                    let kind = match r.kind.as_str() {
+                        "doc" if style.0 => "Document".to_owned(),
+                        "note" if style.0 => "Note".to_owned(),
+                        value if value.trim().is_empty() => {
+                            if style.0 { "Unknown kind" } else { "unknown" }.to_owned()
+                        }
+                        _ => display_record_id(r.kind)?,
+                    };
                     let metadata = format!(
                         "{}  {}  created: {}  expires: {}{}",
                         id,
-                        r.kind,
+                        kind,
                         created,
                         r.stale_after.as_deref().unwrap_or("never"),
                         author
                     );
-                    let label = r.label.replace(['\n', '\r', '\t'], " ");
+                    let label = display_label(&r.label).replace(['\n', '\r', '\t'], " ");
                     if style.0 {
                         if i > 0 {
                             style.gap()?;
@@ -775,7 +783,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                         outln!(
                             "{}\n  {} · Created: {} · Expires: {}{}\n  {}",
                             style.title(&label),
-                            if r.kind == "doc" { "Document" } else { "Note" },
+                            kind,
                             created,
                             r.stale_after.as_deref().unwrap_or("never"),
                             author,
@@ -922,6 +930,14 @@ fn list_author_suffix(writer: Option<&str>, local: Option<&str>) -> String {
     )
 }
 
+fn display_label(label: &str) -> &str {
+    if label.trim().is_empty() {
+        "(untitled)"
+    } else {
+        label
+    }
+}
+
 fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()> {
     let style = presentation::current().out;
     if call.cards.is_empty() {
@@ -942,7 +958,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()>
         let r = &store.records[&c.record];
         let title = format!(
             "{}{}{}",
-            r.label,
+            display_label(&r.label),
             if r.kind == "doc" { " (doc)" } else { "" },
             if c.heading.is_empty() {
                 String::new()
@@ -951,9 +967,22 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()>
             }
         );
         outln!(
-            "{} {}\n    {}\n    {}",
+            "{} {}",
             style.accent(&format!("[{}]", i + 1)),
-            style.title(&title),
+            style.title(&title)
+        );
+        if !c.labels.is_empty() {
+            let mut edges = Vec::with_capacity(c.labels.len());
+            for label in &c.labels {
+                edges.push(match label.split_once(':') {
+                    Some((edge, id)) => format!("{edge}:{}", display_record_id(id.to_owned())?),
+                    None => display_record_id(label.clone())?,
+                });
+            }
+            outln!("    {}", style.quiet(&edges.join(", ")));
+        }
+        outln!(
+            "    {}\n    {}",
             style.excerpt(&c.text),
             style.quiet(&format!(
                 "fetch {}",
@@ -983,7 +1012,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()>
                 let title = format!(
                     "[{prefix}{}] {}{}{}",
                     i + 1,
-                    p.label,
+                    display_label(&p.label),
                     if r.kind == "doc" { " (doc)" } else { "" },
                     if p.heading.is_empty() {
                         String::new()

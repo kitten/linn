@@ -76,7 +76,9 @@ impl Style {
     }
     pub fn excerpt(self, text: &str) -> Cow<'_, str> {
         if self.0 {
-            text.replace('\n', "\n    ").into()
+            text.trim_end_matches(['\r', '\n'])
+                .replace('\n', "\n    ")
+                .into()
         } else {
             text.into()
         }
@@ -200,6 +202,8 @@ mod tests {
             Style(false).title("label"),
             Cow::Borrowed("label")
         ));
+        assert_eq!(Style(true).excerpt("one\ntwo\r\n"), "one\n    two");
+        assert_eq!(Style(false).excerpt("one\ntwo\n"), "one\ntwo\n");
         assert_eq!(Style(false).excerpt("one\ntwo"), "one\ntwo");
         assert_eq!(Style(true).excerpt("one\ntwo"), "one\n    two");
         assert_eq!(Style(true).title("label"), "\x1b[1mlabel\x1b[0m");

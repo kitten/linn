@@ -766,18 +766,20 @@ fn empty_search_and_malformed_cursors_give_concise_next_steps() {
     let db = dir.path().join("memory.db");
     for query in ["kind:note", "scope:missing/repository kind:doc", "", "the"] {
         let output = cli(&db, &["search", query], None);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{query:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "Nothing qualified. Supply text terms, or use show/outline navigation.\nNo more results for this search.\n"
+            "Nothing qualified. Supply text terms, or use show/outline navigation.\n"
         );
         assert!(output.stderr.is_empty());
     }
     let miss = cli(&db, &["search", "no_such_fixture_991"], None);
-    assert_eq!(
-        miss.stdout,
-        b"Nothing qualified.\nNo more results for this search.\n"
-    );
+    assert_eq!(miss.stdout, b"Nothing qualified.\n");
     for cursor in ["broken", "s1.!", "s1.e30", "s1.bm90LWpzb24", "s1."] {
         let output = cli(&db, &["search:more", cursor], None);
         assert_eq!(output.status.code(), Some(2));
@@ -951,4 +953,5 @@ fn suggestions_quote_the_explicit_store() {
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.contains(&format!("{prefix} {command}")), "{text}");
     }
+    cli(&db, &["daemon:stop"], None);
 }

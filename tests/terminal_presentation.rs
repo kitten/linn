@@ -509,3 +509,57 @@ fn remaining_command_outcomes_are_readable_without_decorating_bundle_bytes() {
             .success()
     );
 }
+
+#[tokio::test]
+async fn imported_metadata_and_later_relationships_are_visible_in_text() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("import.db");
+    let records=(0..10).map(|i| {
+        let mut record=json!({"id":format!("r{i}"),"source_path":"notes.md","body":format!("Magenta example {i}.\n")});
+        if i==1 {record["kind"]=json!("memo");}
+        serde_json::from_value(record).unwrap()
+    }).collect();
+    drop(linn::storage::Store::build(&db, records).await.unwrap());
+    let json_page = |args: &[&str]| -> Value {
+        let out = command(&db, args).arg("--json").output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let plain =
+        |args: &[&str]| String::from_utf8(command(&db, args).output().unwrap().stdout).unwrap();
+    let list = plain(&["list"]);
+    assert!(
+        list.contains("r0  unknown") && list.contains("r1  memo"),
+        "{list}"
+    );
+    let tty = String::from_utf8(terminal(command(&db, &["list"]), true).stdout).unwrap();
+    assert!(
+        tty.contains("Unknown kind") && tty.contains("memo") && !tty.contains("Note ·"),
+        "{tty}"
+    );
+    assert!(plain(&["show", "r0"]).starts_with("(untitled)"));
+    let mut page = json_page(&["search", "magenta"]);
+    assert_eq!(page["cards"][0]["label"], "");
+    assert!(plain(&["search", "magenta"]).contains("(untitled)"));
+    let mut seen = false;
+    while let Some(cursor) = page["cursor"].as_str() {
+        let more = ["search:more", cursor];
+        let next = json_page(&more);
+        let text = plain(&more);
+        for card in next["cards"].as_array().unwrap() {
+            for edge in card["labels"].as_array().unwrap() {
+                assert!(text.contains(edge.as_str().unwrap()), "{text}");
+                seen = true;
+            }
+        }
+        page = next;
+    }
+    assert!(seen);
+    assert!(
+        command(&db, &["daemon:stop"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

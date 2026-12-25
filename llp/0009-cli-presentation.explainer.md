@@ -117,6 +117,12 @@ named reference inside another pair of parentheses. Plain output and JSON retain
 full identity fields. Name discovery and caching are automatic; help and status
 do not present refreshing names as a user task.
 
+Text results use `(untitled)` for blank labels. Lists distinguish missing
+kinds from notes and retain unfamiliar kind names. Later cards include the
+supplied relationship labels and quote control characters in referenced IDs.
+An initial miss needs no end-of-pagination notice. Terminal excerpt indentation
+excludes trailing line breaks. JSON fields and original show bodies are unchanged.
+
 A closed downstream pipe during text or JSON rendering preserves the command
 status without a panic. Other output errors propagate. Streamed exports still
 report incomplete writes.
@@ -208,7 +214,8 @@ per-stream capability, environment disables, help/errors, JSON and original-body
 preservation. Corpus-free policy and screen-model tests cover disable precedence,
 shorter updates, coalescing, resize, unknown/narrow width and idempotent cleanup.
 Captured plain output should match the baseline byte-for-byte except documented
-clarity corrections: show/prompt boundaries, empty-list wording and command help.
+clarity corrections, including search and list metadata, navigation commands,
+show/prompt boundaries, empty states, command help and compact sync reports.
 Cursor clocks
 remain context-bearing values rather than a presentation difference. Rendering
 checks do not establish retrieval quality or a broad agent-latency claim.
