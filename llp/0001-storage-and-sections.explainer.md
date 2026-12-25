@@ -749,7 +749,9 @@ keys, prepare only new annotations. Retain the shared physical generation
 and bind it atomically to the new structural generation in pos-generation-v1.
 Readers require that exact binding or the original per-row structural stamp.
 A full publication resets the physical generation to the structural stamp.
-Loss of this marker requires revalidation before reuse.
+Loss of this marker requires retagging from original bytes on reconstruction.
+Explicit integrity checks verify identity and generation and rederive evidence
+for uncertified annotations, including structurally valid empty relation lists.
 Normal open neither tags the corpus nor loads a global POS map. Candidate reads
 require matching body, structural generation and exact resource/mapping identity.
 Resource or grammar changes require explicit rebuild, never silent query-time

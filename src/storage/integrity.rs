@@ -104,6 +104,7 @@ impl Store {
         check_catalog(&snapshot).await?;
         sync::check_inventory(&snapshot).await?;
         check_pos(&snapshot).await?;
+        self.check_pos_evidence().await?;
         self.check_fallback_coverage().await?;
         self.db
             .execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)", ())

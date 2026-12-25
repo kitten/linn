@@ -2548,7 +2548,7 @@ impl Store {
         let stage = crate::diagnostics::sync::start("index_lexical_write");
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        let annotations = if reuse_pos && prior.is_none() {
+        let annotations = if reuse_pos && prior.is_none() && self.pos_base_certified().await? {
             self.sync_annotations().await?
         } else {
             HashMap::new()
@@ -3440,6 +3440,7 @@ impl Store {
         }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
+        let reuse_pos = self.pos_base_certified().await?;
         publication::erase_record(&tx, rid).await?;
         tx.execute("INSERT OR REPLACE INTO sync_state VALUES('pending',1)", ())
             .await?;
@@ -3459,7 +3460,11 @@ impl Store {
         self.navigation();
         self.persist_structure(None).await?;
         self.prepare_fallback_artifacts().await?;
-        self.publish_pos().await?;
+        if reuse_pos {
+            self.publish_pos().await?;
+        } else {
+            self.publish_pos_with(Some(HashMap::new()), false).await?;
+        }
         self.publish_catalog(None).await?;
         self.links = links;
         self.complete_publication(false).await

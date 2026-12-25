@@ -1122,6 +1122,48 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn stripped_pos_evidence_is_diagnosed_and_recomputed_on_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pos.db");
+        let rec = serde_json::from_value(
+            serde_json::json!({"id":"a","body":"Banana cake recipe and HoneyCake88."}),
+        )
+        .unwrap();
+        let store = Store::build(&path, vec![rec]).await.unwrap();
+        let read = || async {
+            let mut rows = store
+                .db
+                .query("SELECT data FROM pos_relations WHERE record='a'", ())
+                .await
+                .unwrap();
+            rows.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<Vec<u8>>(0)
+                .unwrap()
+        };
+        let before = read().await;
+        let mut stripped: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        for unit in stripped.as_array_mut().unwrap() {
+            unit[2] = serde_json::json!([]);
+        }
+        let damaged = serde_json::to_vec(&stripped).unwrap();
+        assert_ne!(before, damaged);
+        store
+            .db
+            .execute("UPDATE pos_relations SET data=?", [damaged])
+            .await
+            .unwrap();
+        assert!(store.integrity().await.is_err());
+        let replica = Replica::open(&path).await.unwrap();
+        replica.apply(&item("b"), None).await.unwrap();
+        replica.finish().await.unwrap();
+        assert_eq!(read().await, before);
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn damaged_lexical_rows_and_validity_require_reconstruction() {
         for damage in [
             "INSERT INTO fts(fts,rowid,heading,body,parts) SELECT 'delete',id,heading,body,parts FROM sections WHERE id=1",
