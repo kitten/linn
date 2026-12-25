@@ -81,7 +81,10 @@ impl Store {
         // can regenerate from originals, while query errors stay explicit.
         let generation = match self.pos_generation().await {
             Ok(value) => value,
-            Err(crate::error::Error::Json(_)) => {
+            Err(
+                crate::error::Error::Json(_)
+                | crate::error::Error::Sql(libsql::Error::InvalidColumnType),
+            ) => {
                 tx.rollback().await?;
                 return Ok(false);
             }

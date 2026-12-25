@@ -1508,6 +1508,7 @@ mod schema_tests {
     async fn forget_recovers_pairs_when_incremental_generation_is_lost() {
         for damage in [
             "DELETE FROM projections WHERE key='pos-generation-v1'",
+            "UPDATE projections SET value='bad' WHERE key='pos-generation-v1'",
             "UPDATE projections SET value=CAST('[[],[]]' AS BLOB) WHERE key='pos-generation-v1'",
             "UPDATE projections SET value=x'7b' WHERE key='pos-generation-v1'",
         ] {
