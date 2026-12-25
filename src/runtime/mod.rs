@@ -288,10 +288,10 @@ async fn session(location: &Location, mesh_startup: bool) -> Result<Stream> {
                 .as_ref()
                 .map(|v| v.release.as_str())
                 .unwrap_or("legacy version");
-            eprintln!(
+            crate::diagnostics::stderr_line(format_args!(
                 "linn: restarting older background process ({old} → {}).",
                 env!("CARGO_PKG_VERSION")
-            );
+            ));
             control_owner(location, true).await?;
         }
     }

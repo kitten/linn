@@ -159,7 +159,9 @@ pub fn socket_root() -> Result<PathBuf> {
     };
     #[cfg(not(target_os = "macos"))]
     let root = {
-        eprintln!("linn: XDG_RUNTIME_DIR is unset; using private /tmp runtime directory");
+        crate::diagnostics::stderr_line(format_args!(
+            "linn: XDG_RUNTIME_DIR is unset; using private /tmp runtime directory"
+        ));
         PathBuf::from(format!("/tmp/linn-{}", unsafe { libc::geteuid() }))
     };
     private_dir(&root, true)?;

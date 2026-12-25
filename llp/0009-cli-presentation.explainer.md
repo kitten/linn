@@ -133,6 +133,7 @@ excludes trailing line breaks. JSON fields and original show bodies are unchange
 Missing root commands use the filtered help on stderr and exit 2, including
 when only global flags were supplied. Explicit help stays on stdout. A closed
 diagnostic stream must not change the command outcome or cause a panic.
+This includes daemon startup notices and diagnostics outside request capture.
 Interactive prompts must succeed before reading confirmation.
 
 A closed downstream pipe during text or JSON rendering preserves the command

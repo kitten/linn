@@ -34,12 +34,19 @@ pub fn enabled(name: &str) -> bool {
         })
         .unwrap_or_else(|_| std::env::var_os(name).is_some())
 }
+// The CLI and runtime may outlive the process reading their diagnostics.
+// Prompts and result data use separate checked writes.
+pub(crate) fn stderr_line(message: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+}
+
 pub fn emit(message: String) {
     if CURRENT
         .try_with(|(_, output)| output.borrow_mut().push(message.clone()))
         .is_err()
     {
-        eprintln!("{message}");
+        stderr_line(format_args!("{message}"));
     }
 }
 pub async fn capture<T>(

@@ -131,6 +131,34 @@ fn closed_stderr_preserves_command_status_and_export_requires_a_writer() {
     cli(&db, &["daemon:stop"], None);
 }
 
+#[cfg(unix)]
+#[test]
+fn uncaptured_diagnostics_tolerate_closed_stderr() {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    const CHILD: &str = "LINN_TEST_DIAGNOSTIC_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        linn::diagnostics::emit("uncaptured warning".into());
+        return;
+    }
+    let (read, write) = UnixStream::pair().unwrap();
+    drop(read);
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "uncaptured_diagnostics_tolerate_closed_stderr",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stderr(Stdio::from(OwnedFd::from(write)))
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
 #[test]
 fn unknown_reference_and_link_warnings_quote_controls() {
     let tmp = tempfile::tempdir().unwrap();

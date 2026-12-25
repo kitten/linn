@@ -12,8 +12,7 @@ fn allow_closed_pipe(write: io::Result<()>) -> io::Result<()> {
 // so an invisible confirmation cannot proceed.
 macro_rules! diagnostic {
     ($($args:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr().lock(), $($args)*);
+        crate::diagnostics::stderr_line(format_args!($($args)*));
     }};
 }
 
