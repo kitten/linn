@@ -160,7 +160,7 @@ impl Additions {
         let mut rows = db
             .query(
                 "SELECT count(*),coalesce(max(s.id),0) FROM sections s
-             JOIN vectors v ON v.id=s.id AND v.record=s.record
+             JOIN vectors v ON v.id=s.id AND v.record=s.record JOIN block_order o ON o.physical=s.id
              WHERE s.id>0 AND typeof(v.emb)='blob' AND length(v.emb)=2048",
                 (),
             )
@@ -719,7 +719,7 @@ mod schema_tests {
             let mut store = Store::open(path).await.unwrap();
             let mut rows = store
                 .db
-                .query("SELECT data FROM pos_relations ORDER BY block", ())
+                .query("SELECT data FROM ordered_pos ORDER BY block", ())
                 .await
                 .unwrap();
             let mut data = Vec::new();
@@ -754,14 +754,14 @@ mod schema_tests {
             store.integrity().await.unwrap();
             let mut bytes = Vec::new();
             for sql in [
-                "SELECT emb FROM vectors ORDER BY id",
-                "SELECT data FROM pos_relations ORDER BY block",
+                "SELECT emb FROM ordered_vectors ORDER BY id",
+                "SELECT data FROM ordered_pos ORDER BY block",
                 "SELECT metadata FROM fallback_artifacts ORDER BY kind",
                 "SELECT data FROM fallback_vectors ORDER BY kind,part",
-                "SELECT data FROM nav_sections ORDER BY id",
+                "SELECT data FROM ordered_sections ORDER BY id",
                 "SELECT CAST(json_array(n.surface,s.df,s.ord) AS BLOB) FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
-                "SELECT CAST(json_array(n.surface,w.block) AS BLOB) FROM nav_block_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.block",
-                "SELECT CAST(json_array(n.surface,w.section,w.flags) AS BLOB) FROM nav_section_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.section",
+                "SELECT CAST(json_array(n.surface,w.block) AS BLOB) FROM ordered_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.block",
+                "SELECT CAST(json_array(n.surface,w.section,w.flags) AS BLOB) FROM ordered_section_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.section",
                 "SELECT CAST(json_array(kind,tree,block) AS BLOB) FROM nav_tree_rows ORDER BY kind,tree,block",
                 "SELECT CAST(json_array(record,ordinal,eligible,expires) AS BLOB) FROM record_read_index ORDER BY ordinal",
                 "SELECT CAST(json_array(expires,blocks,length) AS BLOB) FROM record_expiry_totals ORDER BY expires",
@@ -786,20 +786,20 @@ mod schema_tests {
             (bytes, pages)
         }
         for id in ["z", "c", "a", "d"] {
-            if matches!(id, "z" | "c") {
+            if id != "d" {
                 replica
                     .db
                     .execute_batch(
                         "CREATE TEMP TRIGGER stable_section BEFORE DELETE ON main.sections
-                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable section'); END;
+                     BEGIN SELECT RAISE(ABORT,'stable section'); END;
                      CREATE TEMP TRIGGER stable_pos BEFORE DELETE ON main.pos_relations
-                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable pos'); END;
+                     BEGIN SELECT RAISE(ABORT,'stable pos'); END;
                      CREATE TEMP TRIGGER stable_headers BEFORE DELETE ON main.record_headers
                      BEGIN SELECT RAISE(ABORT,'stable header'); END;
                      CREATE TEMP TRIGGER stable_nav BEFORE DELETE ON main.nav_blocks
-                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
+                     BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
                      CREATE TEMP TRIGGER stable_catalog BEFORE DELETE ON main.record_read_index
-                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable catalog'); END;",
+                     WHEN old.record='b' AND EXISTS(SELECT 1 FROM records WHERE id='a')=0 BEGIN SELECT RAISE(ABORT,'stable catalog'); END;",
                     )
                     .await
                     .unwrap();

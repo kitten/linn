@@ -5,6 +5,10 @@
 **Systems:** Retrieval, Embedding\
 **Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005
 
+All block and section IDs used below are the canonical retrieval IDs in
+LLP 0001#schema-versions-and-migrations. Physical row keys have no role in
+ranking, tie breaks, traversal, numerical row position or result presentation.
+
 ## Lexical evidence
 
 These rules define one fixed retrieval algorithm. There are no runtime flags,

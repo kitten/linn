@@ -316,7 +316,7 @@ impl Store {
         self.prepare_pos().await.map(|_| ())
     }
     async fn prepare_pos(&mut self) -> Result<usize> {
-        self.publish_pos_with(None, 0).await
+        self.publish_pos_with(None, false).await
     }
 
     // @ref LLP 0001#pos-publication
@@ -355,7 +355,7 @@ impl Store {
     pub(crate) async fn publish_pos_with(
         &mut self,
         mut saved: Option<std::collections::HashMap<usize, Vec<u8>>>,
-        stable: usize,
+        retained: bool,
     ) -> Result<usize> {
         self.materialize_structure().await?;
         let mut prepared = Vec::new();
@@ -363,7 +363,7 @@ impl Store {
         let mut unit_cache =
             std::collections::HashMap::<&str, std::sync::Arc<Vec<NominalRelation>>>::new();
         let existing = self.db.prepare(
-            "SELECT data FROM pos_relations WHERE block=? AND record=? AND body_hash=? AND identity=?",
+            "SELECT data FROM ordered_pos WHERE block=? AND record=? AND body_hash=? AND identity=?",
         ).await?;
         for row in self.rows.values() {
             let source_units = units(&row.text);
@@ -404,7 +404,7 @@ impl Store {
                             *start == row.start + base && *end == row.start + base + unit.len()
                         })
                 {
-                    if saved.is_some() && row.id > stable {
+                    if saved.is_some() && !retained {
                         prepared.push((row.id, row.record.clone(), row.hash.clone(), data));
                     }
                     reused += 1;
@@ -457,10 +457,10 @@ impl Store {
         )
         .await?;
         for (block, record, hash, data) in prepared {
-            tx.execute("DELETE FROM pos_relations WHERE block=?", [block as i64])
+            tx.execute("DELETE FROM pos_relations WHERE block=(SELECT physical FROM block_order WHERE id=?)", [block as i64])
                 .await?;
             tx.execute(
-                "INSERT INTO pos_relations VALUES(?,?,?,?,?,?)",
+                "INSERT INTO pos_relations VALUES((SELECT physical FROM block_order WHERE id=?),?,?,?,?,?)",
                 libsql::params![
                     block as i64,
                     record,
@@ -508,7 +508,7 @@ impl Store {
         for chunk in ids.chunks(256) {
             let sources: Vec<_> = chunk.iter().map(|id| (*id, &self.rows[id].hash)).collect();
             let mut rows = self.db.query(
-                "SELECT p.block,CAST(q.key AS INTEGER),EXISTS(SELECT 1 FROM pos_pair_lookup l WHERE l.left_key=json_extract(q.value,'$[0]') AND l.right_key=json_extract(q.value,'$[1]') AND l.block=p.block) FROM json_each(?1) s JOIN pos_relations p ON p.block=json_extract(s.value,'$[0]') AND p.body_hash=json_extract(s.value,'$[1]'),json_each(?2) q WHERE p.identity=?3 AND p.generation=?4 ORDER BY p.block,CAST(q.key AS INTEGER)",
+                "SELECT p.block,CAST(q.key AS INTEGER),EXISTS(SELECT 1 FROM ordered_pairs l WHERE l.left_key=json_extract(q.value,'$[0]') AND l.right_key=json_extract(q.value,'$[1]') AND l.block=p.block) FROM json_each(?1) s JOIN ordered_pos p ON p.block=json_extract(s.value,'$[0]') AND p.body_hash=json_extract(s.value,'$[1]'),json_each(?2) q WHERE p.identity=?3 AND p.generation=?4 ORDER BY p.block,CAST(q.key AS INTEGER)",
                 libsql::params![serde_json::to_string(&sources)?,keys.clone(),POS_IDENTITY,self.structure_stamp.clone()],
             ).await?;
             let mut count = 0;
@@ -540,7 +540,7 @@ impl Store {
     pub(crate) async fn projected_pos_bonus(&self, id: usize, pairs: &[Pair]) -> Result<f64> {
         let started = std::time::Instant::now();
         let row = &self.rows[&id];
-        let mut rows=self.db.query("SELECT data FROM pos_relations WHERE block=? AND body_hash=? AND identity=? AND generation=?",libsql::params![id as i64,row.hash.clone(),POS_IDENTITY,self.structure_stamp.clone()]).await?;
+        let mut rows=self.db.query("SELECT data FROM ordered_pos WHERE block=? AND body_hash=? AND identity=? AND generation=?",libsql::params![id as i64,row.hash.clone(),POS_IDENTITY,self.structure_stamp.clone()]).await?;
         let Some(stored) = rows.next().await? else {
             return Err(crate::error::Error::Invalid(
                 "POS projection unavailable or stale; run index:rebuild".into(),
@@ -836,7 +836,7 @@ impl Store {
         for chunk in ids.chunks(256) {
             let keys: Vec<_> = chunk.iter().map(|id| (*id, &self.rows[id].hash)).collect();
             let mut rows=self.db.query(
-                "SELECT p.block,p.data FROM json_each(?1) s JOIN pos_relations p ON p.block=json_extract(s.value,'$[0]') AND p.body_hash=json_extract(s.value,'$[1]') WHERE p.identity=?2 AND p.generation=?3 ORDER BY p.block",
+                "SELECT p.block,p.data FROM json_each(?1) s JOIN ordered_pos p ON p.block=json_extract(s.value,'$[0]') AND p.body_hash=json_extract(s.value,'$[1]') WHERE p.identity=?2 AND p.generation=?3 ORDER BY p.block",
                 libsql::params![serde_json::to_string(&keys)?,POS_IDENTITY,self.structure_stamp.clone()],
             ).await?;
             let mut count = 0;

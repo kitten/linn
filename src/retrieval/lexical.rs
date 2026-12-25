@@ -1837,7 +1837,7 @@ impl Store {
         if !scoring.pairs.is_empty() {
             let pairs: Vec<_> = scoring.pairs.iter().map(|(a, b, _)| (a, b)).collect();
             let mut rows = self.db.query(
-                "SELECT DISTINCT l.block FROM json_each(?) q JOIN pos_pair_lookup l ON l.left_key=json_extract(q.value,'$[0]') AND l.right_key=json_extract(q.value,'$[1]') ORDER BY l.block LIMIT 160",
+                "SELECT DISTINCT l.block FROM json_each(?) q JOIN ordered_pairs l ON l.left_key=json_extract(q.value,'$[0]') AND l.right_key=json_extract(q.value,'$[1]') ORDER BY l.block LIMIT 160",
                 [serde_json::to_string(&pairs)?],
             ).await?;
             while let Some(row) = rows.next().await? {

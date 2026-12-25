@@ -520,6 +520,14 @@ an existing ID's ordinal through staging/publication and index repair so source
 cutoffs remain stable. This index contains no item history or original copies.
 Version 12 adds the per-store peer-name cache specified in LLP 0008; it changes
 no original records, signed membership events or retrieval indexes.
+Version 13 separates immutable physical block and navigation section keys
+from retrieval order. Backfill both order tables with identity mappings,
+preserving existing gaps. Keep FTS, stem, vectors, block metadata, word
+postings and POS rows keyed by physical ID. Translate to canonical IDs before
+candidate filtering, ordering, limits, scoring, matrix construction and card
+assembly. Block IDs follow record and original start, starting at one.
+Navigation section IDs follow record and ordinal, starting at zero. Forget
+removes the erased mapping. Rebuild regenerates identity order.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 
@@ -903,19 +911,15 @@ An empty store may initialize the marker. Only the explicit rebuild command may
 open an incompatible publication, and it must rebuild before returning results.
 Rebuild publishes the marker in the same transaction as all block vectors.
 For replica additions, check the model, structural generation, catalog and
-dense block/vector coverage under the writer lock before invalidation. Keep
-sections, lexical indexes, vectors and valid annotations before the first
-inserted record in place. For shifted IDs reuse only the same record, span
-and exact block text, then publish in canonical order. Optimize secure-delete
-segments before commit. Gaps, erasure, legacy recovery, incompatible markers
-and explicit rebuild take the full block construction path.
-On pure additions retain existing headers, basenames, per-record totals,
-lexeme join keys and unshifted block and section postings. Derive prefix
-surface counts from those postings in the prior first-occurrence order,
-omitting terms absent from the prefix. Scan the suffix in block order to
-extend that dictionary. Recompute lifecycle eligibility (including earlier
-targets), expiry
-totals, trees, links and global fallback projections against the new corpus.
+dense block/vector coverage under the writer lock before invalidation.
+On pure additions allocate fresh physical keys and replace the compact order
+mappings in the same publication. Retain all unchanged lexical rows,
+embeddings, headers, basenames, per-record totals, lexeme keys, annotations
+and structural postings, including those whose canonical IDs shift. Optimize
+secure-delete segments before commit. Gaps, erasure, legacy recovery,
+incompatible markers and explicit rebuild take the full construction path.
+Preserve first-occurrence surface order, lifecycle eligibility (including
+earlier targets), expiry totals, trees, links and global fallback projections.
 Fallback and section-mean publications independently check the same model identity
 and the structural generation. Changing the model therefore requires a rebuild,
 not a startup corpus scan or an implicit lifecycle reprojection.

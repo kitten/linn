@@ -510,7 +510,7 @@ impl Store {
             // Forget leaves gaps in persistent row ids. Reopen must retain them.
             let mut stored = st
                 .db
-                .query("SELECT id,record,start,end FROM sections ORDER BY id", ())
+                .query("SELECT o.id,s.record,s.start,s.end FROM sections s JOIN block_order o ON o.physical=s.id ORDER BY o.id", ())
                 .await?;
             let mut indexed = BTreeMap::new();
             while let Some(row) = stored.next().await? {
@@ -603,7 +603,7 @@ impl Store {
         let mut vectors = HashMap::new();
         let mut result = self
             .db
-            .query("SELECT id,emb FROM vectors ORDER BY id", ())
+            .query("SELECT id,emb FROM ordered_vectors ORDER BY id", ())
             .await?;
         while let Some(row) = result.next().await? {
             let bytes = row.get::<Vec<u8>>(1)?;
@@ -791,7 +791,7 @@ impl Store {
         }
         for chunk in ids.chunks(256) {
             let mut rows = self.db.query(
-                "SELECT id,emb FROM vectors WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+                "SELECT id,emb FROM ordered_vectors WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
                 [serde_json::to_string(chunk)?],
             ).await?;
             while let Some(row) = rows.next().await? {
@@ -836,7 +836,7 @@ impl Store {
         let mut bounds = self
             .db
             .query(
-                "SELECT (SELECT count(*) FROM vectors INDEXED BY vectors_order),(SELECT id FROM vectors ORDER BY id LIMIT 1),(SELECT id FROM vectors ORDER BY id DESC LIMIT 1)",
+                "SELECT (SELECT count(*) FROM ordered_vectors),(SELECT id FROM ordered_vectors ORDER BY id LIMIT 1),(SELECT id FROM ordered_vectors ORDER BY id DESC LIMIT 1)",
                 (),
             )
             .await?;
@@ -849,9 +849,9 @@ impl Store {
         let last = bounds.get::<i64>(2)?;
         let contiguous = last - first + 1 == count as i64;
         let sql = if contiguous {
-            "SELECT id,id-?2,emb FROM vectors WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY id"
+            "SELECT id,id-?2,emb FROM ordered_vectors WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY id"
         } else {
-            "WITH positions AS (SELECT id,row_number() OVER (ORDER BY id)-1 AS position FROM vectors INDEXED BY vectors_order) SELECT p.id,p.position,v.emb FROM positions p JOIN vectors v ON v.id=p.id WHERE p.id IN (SELECT value FROM json_each(?1)) AND ?2 IS NOT NULL ORDER BY p.id"
+            "WITH positions AS (SELECT id,row_number() OVER (ORDER BY id)-1 AS position FROM ordered_vectors) SELECT p.id,p.position,v.emb FROM positions p JOIN ordered_vectors v ON v.id=p.id WHERE p.id IN (SELECT value FROM json_each(?1)) AND ?2 IS NOT NULL ORDER BY p.id"
         };
         let mut rows = self
             .db
@@ -926,7 +926,7 @@ impl Store {
             let mut result = self
                 .db
                 .query(
-                    "SELECT v.id,v.emb,c.ordinal,(c.eligible & 2)!=0,c.expires FROM vectors v JOIN record_read_index c ON c.record=v.record ORDER BY v.id",
+                    "SELECT v.id,v.emb,c.ordinal,(c.eligible & 2)!=0,c.expires FROM ordered_vectors v JOIN record_read_index c ON c.record=v.record ORDER BY v.id",
                     (),
                 )
                 .await?;
@@ -967,26 +967,7 @@ impl Store {
         // Lexeme IDs are local join keys. Surface order and document
         // frequencies are corpus-dependent and are always republished.
         let mut previous = Vec::new();
-        if let Some(delta) = additions {
-            let block = self
-                .rows
-                .values()
-                .take_while(|b| b.record.as_str() < delta.first())
-                .count() as i64;
-            let section = self
-                .indexes
-                .sections
-                .values()
-                .take_while(|(rid, _)| rid.as_str() < delta.first())
-                .count() as i64;
-            tx.execute("DELETE FROM nav_block_words WHERE block>?", [block])
-                .await?;
-            tx.execute("DELETE FROM nav_blocks WHERE id>?", [block])
-                .await?;
-            tx.execute("DELETE FROM nav_section_words WHERE section>=?", [section])
-                .await?;
-            tx.execute("DELETE FROM nav_sections WHERE id>=?", [section])
-                .await?;
+        if additions.is_some() {
             let mut rows = tx
                 .query("SELECT id,surface FROM nav_lexemes ORDER BY id", ())
                 .await?;
@@ -1031,6 +1012,12 @@ impl Store {
                 .await?;
             insert.reset();
         }
+        let mut physical = HashMap::new();
+        let mut keys = tx.query("SELECT id,physical FROM block_order", ()).await?;
+        while let Some(row) = keys.next().await? {
+            physical.insert(row.get::<i64>(0)? as usize, row.get::<i64>(1)?);
+        }
+        drop(keys);
         let block = tx
             .prepare("INSERT INTO nav_blocks VALUES(?,?,?,?,?,?,?)")
             .await?;
@@ -1038,12 +1025,15 @@ impl Store {
             .prepare("INSERT INTO nav_block_words VALUES(?,?)")
             .await?;
         for b in self.rows.values() {
-            if additions.is_some_and(|delta| b.record.as_str() < delta.first()) {
+            if additions.is_some_and(|delta| !delta.ids.contains(&b.record)) {
                 continue;
             }
+            let physical = *physical
+                .get(&b.id)
+                .ok_or_else(|| Error::Invalid("missing physical block key".into()))?;
             block
                 .execute(params![
-                    b.id as i64,
+                    physical,
                     b.record.as_str(),
                     b.ordinal as i64,
                     b.heading.as_str(),
@@ -1054,25 +1044,32 @@ impl Store {
                 .await?;
             block.reset();
             for surface in &b.surface {
-                word.execute(params![lexemes[surface.as_str()], b.id as i64])
+                word.execute(params![lexemes[surface.as_str()], physical])
                     .await?;
                 word.reset();
             }
         }
+        let mut next = tx
+            .query("SELECT coalesce(max(id)+1,0) FROM nav_sections", ())
+            .await?;
+        let mut next_section = next.next().await?.unwrap().get::<i64>(0)?;
+        drop(next);
         let section = tx
             .prepare("INSERT INTO nav_sections VALUES(?,?,?,?,?)")
             .await?;
         let word = tx
             .prepare("INSERT INTO nav_section_words VALUES(?,?,?)")
             .await?;
-        for (&id, (rid, ordinal)) in &self.indexes.sections {
-            if additions.is_some_and(|delta| rid.as_str() < delta.first()) {
+        for (rid, ordinal) in self.indexes.sections.values() {
+            if additions.is_some_and(|delta| !delta.ids.contains(rid)) {
                 continue;
             }
+            let id = next_section;
+            next_section += 1;
             let tokens = &self.lookups[rid].sections[ordinal];
             section
                 .execute(params![
-                    id as i64,
+                    id,
                     rid.as_str(),
                     *ordinal as i64,
                     serde_json::to_vec(&self.sections[rid][*ordinal])?,
@@ -1083,11 +1080,13 @@ impl Store {
             for token in tokens.own.union(&tokens.extra) {
                 let flags = i64::from(tokens.own.contains(token))
                     + 2 * i64::from(tokens.extra.contains(token));
-                word.execute(params![lexemes[token.as_str()], id as i64, flags])
+                word.execute(params![lexemes[token.as_str()], id, flags])
                     .await?;
                 word.reset();
             }
         }
+        tx.execute_batch("DELETE FROM section_order;
+            INSERT INTO section_order SELECT row_number() OVER (ORDER BY record,ordinal)-1,id FROM nav_sections;").await?;
         let tree = tx.prepare("INSERT INTO nav_trees VALUES(?,?,?)").await?;
         let row = tx
             .prepare("INSERT INTO nav_tree_rows VALUES(?,?,?)")
@@ -1241,7 +1240,7 @@ impl Store {
             }
         } else {
             // One-time migration: decode the native FTS lengths, preserving integer totals.
-            let mut rows = self.db.query("SELECT b.record,d.sz FROM nav_blocks b JOIN fts_docsize d ON d.id=b.id ORDER BY b.id", ()).await?;
+            let mut rows = self.db.query("SELECT b.record,d.sz FROM ordered_blocks b JOIN ordered_lengths d ON d.id=b.id ORDER BY b.id", ()).await?;
             while let Some(row) = rows.next().await? {
                 let rid = row.get::<String>(0)?;
                 let lookup = self.lookups.get_mut(&rid).unwrap();
@@ -1534,7 +1533,7 @@ impl Store {
             } else {
                 "'',x'5b5d'"
             };
-            let mut rows = self.db.query(&format!("SELECT b.id,b.record,b.ordinal,b.start,b.end,d.sz,r.body_hash,{presentation} FROM nav_blocks b JOIN fts_docsize d ON d.id=b.id JOIN record_headers r ON r.record=b.record WHERE b.id IN (SELECT value FROM json_each(?)) ORDER BY b.id"), [serde_json::to_string(chunk)?]).await?;
+            let mut rows = self.db.query(&format!("SELECT b.id,b.record,b.ordinal,b.start,b.end,d.sz,r.body_hash,{presentation} FROM ordered_blocks b JOIN ordered_lengths d ON d.id=b.id JOIN record_headers r ON r.record=b.record WHERE b.id IN (SELECT value FROM json_each(?)) ORDER BY b.id"), [serde_json::to_string(chunk)?]).await?;
             let mut blocks = Vec::with_capacity(chunk.len());
             while let Some(row) = rows.next().await? {
                 blocks.push(Block {
@@ -1602,7 +1601,7 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                "SELECT id FROM nav_blocks WHERE record=? ORDER BY start,id LIMIT 1",
+                "SELECT id FROM ordered_blocks WHERE record=? ORDER BY start,id LIMIT 1",
                 [rid],
             )
             .await?;
@@ -1630,7 +1629,7 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                "SELECT id FROM nav_blocks WHERE record=? ORDER BY id",
+                "SELECT id FROM ordered_blocks WHERE record=? ORDER BY id",
                 [rid],
             )
             .await?;
@@ -1719,7 +1718,7 @@ impl Store {
         for chunk in ids.chunks(256) {
             let encoded = serde_json::to_string(chunk)?;
             let mut result = self.db.query(
-                "SELECT b.id,substr(r.body,b.start+1,b.end-b.start) FROM nav_blocks b JOIN records r ON r.id=b.record WHERE b.id IN (SELECT value FROM json_each(?)) ORDER BY b.id",
+                "SELECT b.id,substr(r.body,b.start+1,b.end-b.start) FROM ordered_blocks b JOIN records r ON r.id=b.record WHERE b.id IN (SELECT value FROM json_each(?)) ORDER BY b.id",
                 [encoded],
             ).await?;
             while let Some(row) = result.next().await? {
@@ -1748,7 +1747,7 @@ impl Store {
             return Ok(());
         }
         let mut rows = self.db.query(
-            "SELECT DISTINCT (SELECT b.id FROM nav_blocks b WHERE b.record=json_extract(p.value,'$[0]') AND b.start<=json_extract(p.value,'$[1]') AND b.end>json_extract(p.value,'$[1]') ORDER BY b.id LIMIT 1) FROM json_each(?) p",
+            "SELECT DISTINCT (SELECT b.id FROM ordered_blocks b WHERE b.record=json_extract(p.value,'$[0]') AND b.start<=json_extract(p.value,'$[1]') AND b.end>json_extract(p.value,'$[1]') ORDER BY b.id LIMIT 1) FROM json_each(?) p",
             [serde_json::to_string(pointers)?],
         ).await?;
         let mut ids = Vec::new();
@@ -1767,7 +1766,7 @@ impl Store {
         let mut result = self
             .db
             .query(
-                "SELECT data FROM nav_sections WHERE record=? ORDER BY ordinal",
+                "SELECT data FROM ordered_sections WHERE record=? ORDER BY ordinal",
                 [rid],
             )
             .await?;
@@ -1841,7 +1840,7 @@ impl Store {
             let mut rows = self
                 .db
                 .query(
-                    "SELECT id,record,ordinal,own_nonempty FROM nav_sections ORDER BY id",
+                    "SELECT id,record,ordinal,own_nonempty FROM ordered_sections ORDER BY id",
                     (),
                 )
                 .await?;
@@ -1911,7 +1910,7 @@ impl Store {
         if self.structure_lazy {
             let mut rows = self
                 .db
-                .query("SELECT id FROM nav_blocks ORDER BY id", ())
+                .query("SELECT id FROM ordered_blocks ORDER BY id", ())
                 .await?;
             let mut ids = Vec::new();
             while let Some(row) = rows.next().await? {
@@ -1939,7 +1938,7 @@ impl Store {
             return Ok(());
         }
         let mut result = self.db.query(
-            "SELECT n.surface,s.df,(SELECT json_group_array(block ORDER BY block) FROM nav_block_words WHERE word=n.id) FROM nav_lexemes n JOIN nav_surface s ON s.word=n.id WHERE n.surface IN (SELECT value FROM json_each(?))",
+            "SELECT n.surface,s.df,(SELECT json_group_array(block ORDER BY block) FROM ordered_words WHERE word=n.id) FROM nav_lexemes n JOIN nav_surface s ON s.word=n.id WHERE n.surface IN (SELECT value FROM json_each(?))",
             [serde_json::to_string(&missing)?],
         ).await?;
         for word in &missing {
@@ -2002,7 +2001,7 @@ impl Store {
         let mut rows = self.db.query(
             "WITH words AS (
                 SELECT n.norm,w.block FROM nav_lexemes n
-                JOIN nav_block_words w ON w.word=n.id
+                JOIN ordered_words w ON w.word=n.id
                 WHERE n.norm IN (SELECT value FROM json_each(?1))
                    OR n.norm IN (SELECT value FROM json_each(?2))
             ), matches AS (
@@ -2078,7 +2077,7 @@ impl Store {
             return Ok(None);
         }
         let mut rows = self.db.query(
-            "WITH words AS (SELECT DISTINCT n.norm,b.record FROM nav_lexemes n JOIN nav_block_words w ON w.word=n.id JOIN nav_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?1)) OR n.norm IN (SELECT value FROM json_each(?2))), candidates AS (SELECT record,count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?1))) hits FROM words WHERE record NOT IN (SELECT value FROM json_each(?3)) GROUP BY record HAVING hits>=?4 AND count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?2)))=?5) SELECT c.record FROM candidates c JOIN record_read_index r ON r.record=c.record WHERE (r.eligible&1)!=0 AND (r.expires='' OR r.expires>?6) ORDER BY hits DESC,c.record DESC LIMIT 1",
+            "WITH words AS (SELECT DISTINCT n.norm,b.record FROM nav_lexemes n JOIN ordered_words w ON w.word=n.id JOIN ordered_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?1)) OR n.norm IN (SELECT value FROM json_each(?2))), candidates AS (SELECT record,count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?1))) hits FROM words WHERE record NOT IN (SELECT value FROM json_each(?3)) GROUP BY record HAVING hits>=?4 AND count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?2)))=?5) SELECT c.record FROM candidates c JOIN record_read_index r ON r.record=c.record WHERE (r.eligible&1)!=0 AND (r.expires='' OR r.expires>?6) ORDER BY hits DESC,c.record DESC LIMIT 1",
             params![serde_json::to_string(&q.words)?,serde_json::to_string(&q.hard_words)?,serde_json::to_string(excluded)?,q.need.saturating_sub(1).max(1) as i64,q.hard_words.iter().collect::<HashSet<_>>().len() as i64,self.query_clock.as_str()],
         ).await?;
         let record = if let Some(row) = rows.next().await? {
@@ -2094,7 +2093,7 @@ impl Store {
             return Ok(None);
         };
         let mut rows = self.db.query(
-            "WITH hits AS (SELECT w.block,count(DISTINCT n.norm) hits FROM nav_lexemes n JOIN nav_block_words w ON w.word=n.id JOIN nav_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) AND b.record=? GROUP BY w.block) SELECT b.id FROM nav_blocks b LEFT JOIN hits h ON h.block=b.id WHERE b.record=? ORDER BY coalesce(h.hits,0) DESC,b.id LIMIT 1",
+            "WITH hits AS (SELECT w.block,count(DISTINCT n.norm) hits FROM nav_lexemes n JOIN ordered_words w ON w.word=n.id JOIN ordered_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) AND b.record=? GROUP BY w.block) SELECT b.id FROM ordered_blocks b LEFT JOIN hits h ON h.block=b.id WHERE b.record=? ORDER BY coalesce(h.hits,0) DESC,b.id LIMIT 1",
             params![serde_json::to_string(&q.words)?,record.as_str(),record.as_str()],
         ).await?;
         Ok(rows
@@ -2149,7 +2148,7 @@ impl Store {
         if !missing.is_empty() {
             let encoded = serde_json::to_string(&missing)?;
             let mut result = self.db.query(
-                "WITH matches AS (SELECT n.norm,json_group_array(DISTINCT w.block ORDER BY w.block) blocks,json_group_array(DISTINCT b.record) records FROM nav_lexemes n JOIN nav_block_words w ON w.word=n.id JOIN nav_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) GROUP BY n.norm) SELECT norm,blocks,(SELECT json_group_array(ordinal ORDER BY ordinal) FROM record_read_index WHERE record IN (SELECT value FROM json_each(matches.records))) FROM matches ORDER BY norm",
+                "WITH matches AS (SELECT n.norm,json_group_array(DISTINCT w.block ORDER BY w.block) blocks,json_group_array(DISTINCT b.record) records FROM nav_lexemes n JOIN ordered_words w ON w.word=n.id JOIN ordered_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) GROUP BY n.norm) SELECT norm,blocks,(SELECT json_group_array(ordinal ORDER BY ordinal) FROM record_read_index WHERE record IN (SELECT value FROM json_each(matches.records))) FROM matches ORDER BY norm",
                 [encoded.clone()],
             ).await?;
             let mut groups = Vec::new();
@@ -2180,7 +2179,7 @@ impl Store {
                 }
             }
             let mut result = self.db.query(
-                "SELECT DISTINCT n.norm,t.kind,t.tree,nr.record FROM nav_lexemes n JOIN nav_block_words b ON b.word=n.id JOIN nav_tree_rows t ON t.block=b.block JOIN nav_trees nr ON nr.kind=t.kind AND nr.id=t.tree WHERE n.norm IN (SELECT value FROM json_each(?)) ORDER BY n.norm,t.kind,t.tree",
+                "SELECT DISTINCT n.norm,t.kind,t.tree,nr.record FROM nav_lexemes n JOIN ordered_words b ON b.word=n.id JOIN nav_tree_rows t ON t.block=b.block JOIN nav_trees nr ON nr.kind=t.kind AND nr.id=t.tree WHERE n.norm IN (SELECT value FROM json_each(?)) ORDER BY n.norm,t.kind,t.tree",
                 [encoded],
             ).await?;
             while let Some(row) = result.next().await? {
@@ -2256,7 +2255,7 @@ impl Store {
             if self.section_words.contains(word) || self.indexes.related.contains_key(word) {
                 continue;
             }
-            let mut result = self.db.query("SELECT s.section,s.flags,m.record,m.ordinal,m.own_nonempty FROM nav_lexemes n JOIN nav_section_words s ON s.word=n.id JOIN nav_sections m ON m.id=s.section WHERE n.surface=? ORDER BY s.section",[word.as_str()]).await?;
+            let mut result = self.db.query("SELECT s.section,s.flags,m.record,m.ordinal,m.own_nonempty FROM nav_lexemes n JOIN ordered_section_words s ON s.word=n.id JOIN ordered_sections m ON m.id=s.section WHERE n.surface=? ORDER BY s.section",[word.as_str()]).await?;
             let mut own = Vec::new();
             let mut related = Vec::new();
             while let Some(row) = result.next().await? {
@@ -2350,7 +2349,7 @@ impl Store {
                     let text = r.body[span.clone()].to_owned();
                     // A replica writer never serves queries. Retained postings
                     // need neither a second tokenizer pass nor in-memory words.
-                    let surface = if additions.is_some_and(|delta| r.id.as_str() < delta.first()) {
+                    let surface = if additions.is_some_and(|delta| !delta.ids.contains(&r.id)) {
                         Vec::new()
                     } else {
                         query::surface(&format!("{} {}", s.heading, text))
@@ -2462,52 +2461,20 @@ impl Store {
         self.block_count = self.rows.len();
         self.validity = Validity::project(&self.records.values().cloned().collect::<Vec<_>>());
         self.vectors.clear();
-        // Old IDs remain valid strictly before the first insertion. A shifted
-        // block keeps its exact model output, but gets a new FTS rowid.
-        let stable = additions.map_or(0, |delta| {
-            self.rows
-                .values()
-                .take_while(|b| b.record.as_str() < delta.first())
-                .count()
-        });
+        // Storage keys never move on additions. Only the order used by
+        // retrieval and matrix kernels is reprojected.
         self.vectors_loaded = additions.is_none();
-        if let Some(delta) = additions {
-            let mut old = self.db.query(
-                "SELECT s.record,s.start,s.end,s.body,v.emb FROM sections s JOIN vectors v ON v.id=s.id WHERE s.id>? ORDER BY s.id",
-                [stable as i64]
-            ).await?;
-            for b in self
-                .rows
-                .values()
-                .skip(stable)
-                .filter(|b| !delta.ids.contains(&b.record))
-            {
-                let Some(row) = old.next().await? else { break };
-                if row.get::<String>(0)? == b.record
-                    && row.get::<i64>(1)? == b.start as i64
-                    && row.get::<i64>(2)? == b.end as i64
-                    && row.get::<String>(3)? == b.text
-                {
-                    let mut vector = Vec::new();
-                    crate::retrieval::similarity::append_le_f32(
-                        &mut vector,
-                        &row.get::<Vec<u8>>(4)?,
-                    );
-                    self.vectors.insert(b.id, vector);
-                }
-            }
-        }
-        let mut missing = Vec::new();
-        let mut ids = Vec::new();
-        for (&sid, b) in self.rows.range(stable + 1..) {
-            if !self.vectors.contains_key(&sid) {
-                ids.push(sid);
-                missing.push(b.text.clone());
-            }
-        }
-        if !missing.is_empty() {
+        let ids: Vec<_> = self
+            .rows
+            .values()
+            .filter(|b| additions.is_none_or(|delta| delta.ids.contains(&b.record)))
+            .map(|b| b.id)
+            .collect();
+        let mut physical = self.rows.len() - ids.len();
+        if !ids.is_empty() {
+            let missing: Vec<_> = ids.iter().map(|id| self.rows[id].text.clone()).collect();
             let vectors = self.encoder()?.batch(&missing);
-            self.vectors.extend(ids.into_iter().zip(vectors));
+            self.vectors.extend(ids.iter().copied().zip(vectors));
         }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
@@ -2516,10 +2483,7 @@ impl Store {
         } else {
             HashMap::new()
         };
-        if additions.is_some() {
-            tx.execute("DELETE FROM sections WHERE id>?", [stable as i64])
-                .await?;
-        } else {
+        if additions.is_none() {
             tx.execute("DELETE FROM sections", ()).await?;
         }
 
@@ -2545,7 +2509,9 @@ impl Store {
             )
             .await?;
         }
-        for b in self.rows.values().skip(stable) {
+        for id in ids {
+            let b = &self.rows[&id];
+            physical += 1;
             let section = &self.sections[&b.record][b.ordinal];
             let heading = if b.start == section.span.start {
                 b.heading.as_str()
@@ -2555,7 +2521,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO sections VALUES(?,?,?,?,?,?,?)",
                 params![
-                    b.id as i64,
+                    physical as i64,
                     b.record.clone(),
                     heading,
                     b.text.clone(),
@@ -2567,7 +2533,7 @@ impl Store {
             .await?;
             tx.execute(
                 "INSERT INTO stem(rowid,text) VALUES(?,?)",
-                params![b.id as i64, format!("{heading}\n{}", b.text)],
+                params![physical as i64, format!("{heading}\n{}", b.text)],
             )
             .await?;
             let bytes: Vec<u8> = self.vectors[&b.id]
@@ -2576,9 +2542,13 @@ impl Store {
                 .collect();
             tx.execute(
                 "INSERT INTO vectors VALUES(?,?,?)",
-                params![b.id as i64, b.record.clone(), bytes],
+                params![physical as i64, b.record.clone(), bytes],
             )
             .await?;
+        }
+        if additions.is_some() {
+            tx.execute_batch("DELETE FROM block_order;
+                INSERT INTO block_order SELECT row_number() OVER (ORDER BY record,start,id),id FROM sections;").await?;
         }
         tx.execute("INSERT INTO fts(fts) VALUES('optimize')", ())
             .await?;
@@ -2596,12 +2566,12 @@ impl Store {
         self.confidences.clear();
         self.form_cache = None;
         self.beam_cache = None;
-        self.statistics_timed(&mut StartupTiming::new(), stable)
-            .await?;
+        self.statistics_timed(&mut StartupTiming::new(), 0).await?;
         self.navigation_timed(&mut StartupTiming::new(), additions);
         self.persist_structure(additions).await?;
         self.prepare_fallback_artifacts().await?;
-        self.publish_pos_with(Some(annotations), stable).await?;
+        self.publish_pos_with(Some(annotations), additions.is_some())
+            .await?;
         self.publish_catalog(additions).await?;
         self.complete_publication().await
     }
@@ -2637,7 +2607,10 @@ impl Store {
             timing.mark("fts-column-lengths-deferred");
             return Ok(());
         }
-        let mut result = self.db.query("SELECT id,sz FROM fts_docsize", ()).await?;
+        let mut result = self
+            .db
+            .query("SELECT id,sz FROM ordered_lengths", ())
+            .await?;
         while let Some(row) = result.next().await? {
             if let Some(b) = self.rows.get_mut(&(row.get::<i64>(0)? as usize)) {
                 b.length = column_lengths(&row.get::<Vec<u8>>(1)?)?;
@@ -2766,14 +2739,14 @@ impl Store {
                 "json_group_array(v.offset ORDER BY v.offset) FILTER (WHERE v.col='body')"
             };
             let filter = if missing.is_some() {
-                " AND v.doc IN (SELECT id FROM temp.feature_candidates)"
+                " AND v.doc IN (SELECT physical FROM block_order WHERE id IN (SELECT id FROM temp.feature_candidates))"
             } else {
                 ""
             };
             // Keep the bounded word list outside the vocabulary loop so each
             // virtual-table scan receives an exact term constraint.
             let sql = format!(
-                "SELECT v.term,v.doc,v.col,count(*),{positions} FROM json_each(?) q CROSS JOIN {table} v WHERE v.term=q.value{filter} GROUP BY v.term,v.doc,v.col ORDER BY v.term,v.doc,v.col"
+                "SELECT v.term,o.id,v.col,count(*),{positions} FROM json_each(?) q CROSS JOIN {table} v CROSS JOIN block_order o ON o.physical=v.doc WHERE v.term=q.value{filter} GROUP BY v.term,v.doc,v.col ORDER BY v.term,v.doc,v.col"
             );
             let statement = self.db.prepare(&sql).await?;
             for chunk in words.chunks(128) {
@@ -2942,7 +2915,7 @@ impl Store {
             let record = &self.records[rid];
             let tokens = sections
                 .iter()
-                .filter(|_| additions.is_none_or(|delta| rid.as_str() >= delta.first()))
+                .filter(|_| additions.is_none_or(|delta| delta.ids.contains(rid)))
                 .map(|s| {
                     let own: HashSet<_> =
                         query::surface(&format!("{} {}", s.heading, &record.body[s.span.clone()]))
@@ -2994,7 +2967,7 @@ impl Store {
                 self.indexes
                     .sections
                     .insert(id, (rid.clone(), section.ordinal));
-                if additions.is_some_and(|delta| rid.as_str() < delta.first()) {
+                if additions.is_some_and(|delta| !delta.ids.contains(rid)) {
                     continue;
                 }
                 let tokens = &lookup.sections[&section.ordinal];
@@ -3239,7 +3212,7 @@ impl Store {
         }
         let table = if stem { "stem" } else { "fts" };
         let mut rows=self.db.query(
-            &format!("SELECT {table}.rowid FROM {table} JOIN nav_blocks b ON b.id={table}.rowid JOIN record_read_index c ON c.record=b.record WHERE {table} MATCH ? AND (c.eligible & 1)!=0 AND (c.expires='' OR c.expires>?)"),
+            &format!("SELECT o.id FROM {table} JOIN block_order o ON o.physical={table}.rowid JOIN nav_blocks b ON b.id={table}.rowid JOIN record_read_index c ON c.record=b.record WHERE {table} MATCH ? AND (c.eligible & 1)!=0 AND (c.expires='' OR c.expires>?)"),
             params![expression,now],
         ).await?;
         let mut ids = HashSet::new();
@@ -3259,7 +3232,7 @@ impl Store {
             return Ok(HashSet::new());
         }
         let mut rows = self.db.query(
-            "SELECT b.id FROM json_each(?1) x JOIN nav_blocks b ON b.id=x.value JOIN record_read_index c ON c.record=b.record WHERE (c.eligible & 1)!=0 AND (c.expires='' OR c.expires>?2) AND (?3 IS NULL OR b.record IN (SELECT value FROM json_each(?3)))",
+            "SELECT b.id FROM json_each(?1) x JOIN ordered_blocks b ON b.id=x.value JOIN record_read_index c ON c.record=b.record WHERE (c.eligible & 1)!=0 AND (c.expires='' OR c.expires>?2) AND (?3 IS NULL OR b.record IN (SELECT value FROM json_each(?3)))",
             params![serde_json::to_string(ids)?,now,records.map(serde_json::to_string).transpose()?],
         ).await?;
         let mut result = HashSet::new();
@@ -3303,7 +3276,7 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                &format!("SELECT rowid FROM {table} WHERE {table} MATCH ?"),
+                &format!("SELECT o.id FROM {table} JOIN block_order o ON o.physical={table}.rowid WHERE {table} MATCH ?"),
                 [expression],
             )
             .await?;
@@ -3462,7 +3435,7 @@ impl Store {
             }
         }
         drop(rows);
-        let mut rows = snapshot.query("SELECT EXISTS(SELECT 1 FROM sections s LEFT JOIN vectors v ON v.id=s.id WHERE v.id IS NULL OR v.record IS NOT s.record OR v.emb IS NULL OR typeof(v.emb)!='blob' OR length(v.emb)!=2048) OR EXISTS(SELECT 1 FROM vectors v LEFT JOIN sections s ON s.id=v.id WHERE s.id IS NULL)", ()).await?;
+        let mut rows = snapshot.query("SELECT EXISTS(SELECT 1 FROM sections s LEFT JOIN block_order o ON o.physical=s.id WHERE o.id IS NULL) OR EXISTS(SELECT 1 FROM block_order o LEFT JOIN sections s ON s.id=o.physical WHERE s.id IS NULL) OR EXISTS(SELECT 1 FROM sections s LEFT JOIN vectors v ON v.id=s.id WHERE v.id IS NULL OR v.record IS NOT s.record OR v.emb IS NULL OR typeof(v.emb)!='blob' OR length(v.emb)!=2048) OR EXISTS(SELECT 1 FROM vectors v LEFT JOIN sections s ON s.id=v.id WHERE s.id IS NULL)", ()).await?;
         if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
             return Err(Error::Invalid(
                 "block/vector index coverage mismatch".into(),
@@ -5203,7 +5176,7 @@ fn writer_fts_statement(
     let table = if stem { "stem" } else { "fts" };
     (
         format!(
-            "SELECT rowid FROM {table} WHERE {table} MATCH ? AND rowid IN (SELECT b.id FROM records w INDEXED BY records_writer_created JOIN nav_blocks b ON b.record=w.id WHERE w.writer=?)"
+            "SELECT o.id FROM {table} JOIN block_order o ON o.physical={table}.rowid WHERE {table} MATCH ? AND {table}.rowid IN (SELECT b.id FROM records w INDEXED BY records_writer_created JOIN nav_blocks b ON b.record=w.id WHERE w.writer=?)"
         ),
         vec![expression.into(), writer.into()],
     )
