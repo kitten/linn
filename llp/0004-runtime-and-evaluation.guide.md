@@ -343,6 +343,10 @@ top-level help. Recovery diagnostics continue to name `index:rebuild`.
   their ID/body agreement, checks exact block/vector coverage and vector byte length,
   and runs FTS5 integrity on both tables in one transaction. It diagnoses corruption;
   it does not claim to prove every derived ranking value or repair damaged originals.
+  On failure, exit 3 and report the reason on stderr. With `--json`, also
+  return `{"integrity":"damaged","error":"…"}` on stdout. Suggest the selected
+  store's rebuild command for recognized derived coverage, order and lexical
+  failures. Do not imply that rebuilding can repair an original or database.
 - `index:rebuild` derives sections, the index and validity again from stored bodies and envelopes.
 
 ### Exit codes

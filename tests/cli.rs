@@ -270,6 +270,47 @@ fn damaged_index_has_maintenance_exit_code() {
     assert!(result.stdout.is_empty());
 }
 
+#[tokio::test]
+async fn integrity_json_distinguishes_rebuildable_damage_from_original_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("damaged.db");
+    assert!(
+        cli(
+            &path,
+            &["add", "-", "--unscoped"],
+            Some("Original content.")
+        )
+        .status
+        .success()
+    );
+    for (sql, repairable) in [
+        ("DELETE FROM vectors", true),
+        ("UPDATE records SET body_hash='bad'", false),
+    ] {
+        cli(&path, &["daemon:stop"], None);
+        {
+            let db = libsql::Builder::new_local(&path).build().await.unwrap();
+            db.connect().unwrap().execute(sql, ()).await.unwrap();
+        }
+        let out = cli(&path, &["index:check", "--json"], None);
+        assert_eq!(out.status.code(), Some(3));
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["integrity"], "damaged");
+        assert!(result["error"].is_string());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(
+            err.contains(&format!("linn --store '{}' index:rebuild", path.display())),
+            repairable,
+            "{err}"
+        );
+        if repairable {
+            assert!(cli(&path, &["index:rebuild"], None).status.success());
+            assert!(cli(&path, &["index:check"], None).status.success());
+        }
+    }
+    cli(&path, &["daemon:stop"], None);
+}
+
 #[test]
 fn cursor_replays_without_repeating_the_first_card() {
     let tmp = tempfile::tempdir().unwrap();

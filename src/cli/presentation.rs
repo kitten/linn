@@ -6,12 +6,15 @@ use std::{borrow::Cow, ffi::OsString, io::IsTerminal, sync::OnceLock};
 static COMMAND: OnceLock<String> = OnceLock::new();
 
 pub(super) fn select_store(path: &std::path::Path) {
+    let _ = COMMAND.set(store_command(path));
+}
+fn store_command(path: &std::path::Path) -> String {
     let separator = if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
         "="
     } else {
         " "
     };
-    let _ = COMMAND.set(format!("linn --store{separator}{}", shell_path(path)));
+    format!("linn --store{separator}{}", shell_path(path))
 }
 
 pub(super) fn command() -> &'static str {
@@ -163,6 +166,17 @@ mod tests {
                 .map(|(_, v)| OsString::from(*v))
         })
     }
+    #[cfg(unix)]
+    #[test]
+    fn unusual_store_paths_are_one_shell_argument() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+        assert_eq!(store_command(Path::new("-db")), "linn --store='-db'");
+        assert_eq!(
+            store_command(Path::new(OsStr::from_bytes(b"a\n\t\xff"))),
+            r"linn --store $'\x61\x0a\x09\xff'"
+        );
+    }
+
     #[test]
     fn disable_signals_win_over_force_settings_even_in_a_pty() {
         for signal in [

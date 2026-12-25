@@ -620,11 +620,21 @@ pub async fn run() -> Result<i32> {
             if matches!(error.code, crate::error::ErrorCode::Schema)) =>
         {
             progress.finish();
+            let message = e.to_string();
+            if args.json {
+                outln!("{}", json!({"integrity":"damaged","error":message}));
+            }
             diagnostic!(
                 "{} {}",
                 presentation::current().err.error("Index damaged:"),
                 recovery_message(&e)
             );
+            if derived_damage(&message) {
+                diagnostic!(
+                    "Run {} index:rebuild to reconstruct the index from stored originals.",
+                    presentation::command()
+                );
+            }
             return Ok(3);
         }
         Err(e) => {
@@ -1088,18 +1098,35 @@ fn pointer_json(pointers: &[crate::storage::Pointer]) -> Vec<serde_json::Value> 
     pointers.iter().enumerate().map(|(i,p)|{json!({"n":i+1,"record":p.record,"label":p.label,"heading":p.heading,"excerpt":p.excerpt,"fetch":p.fetch,"matched":p.matched,"missing":p.missing})}).collect()
 }
 
+// Database, staging and original-record damage need separate investigation.
+// Never infer a repair from a suffix in a user-controlled record ID.
+fn derived_damage(message: &str) -> bool {
+    (!message.contains(':') && message.ends_with(" coverage mismatch"))
+        || matches!(
+            message,
+            "canonical index order mismatch"
+                | "unexpected navigation reference"
+                | "missing navigation reference"
+        )
+        || message.starts_with("exact index integrity: ")
+        || message.starts_with("stem index integrity: ")
+}
+
 // Restrict substitutions to known instructions from application errors.
 // Never rewrite an arbitrary record ID, path or embedded diagnostic.
 fn recovery_message(error: &Error) -> String {
-    let message = error.to_string();
+    recovery_text(error.to_string(), presentation::command())
+}
+fn recovery_text(message: String, cmd: &str) -> String {
     match message.as_str() {
         "invalid list cursor" | "store changed; start a new list" => {
-            return format!("{message}. Run {} list again.", presentation::command());
+            return format!("{message}. Run {} list again.", cmd);
         }
-        "store has left or has conflicting membership; explicitly reset identity before enrolling again" => {
+        "store has left or has conflicting membership; explicitly reset identity before enrolling again" =>
+        {
             return format!(
                 "{message}. Review {} sync:reset-identity --help before resetting.",
-                presentation::command()
+                cmd
             );
         }
         _ => {}
@@ -1116,7 +1143,7 @@ fn recovery_message(error: &Error) -> String {
         "incompatible daemon protocol/compatibility/schema/store; use a current Linn CLI, or run linn daemon:stop explicitly before switching versions",
     ] {
         if let Some(rest) = message.strip_prefix(instruction) {
-            return presentation::guidance(instruction) + rest;
+            return instruction.replace("linn ", &format!("{cmd} ")) + rest;
         }
     }
     message
@@ -1162,6 +1189,31 @@ mod help_context_tests {
             super::list_author_suffix(Some("name\n@example.com"), None),
             " · Author: name @example.com"
         );
+    }
+
+    #[test]
+    fn local_recovery_keeps_store_and_leaves_untrusted_suffixes_alone() {
+        for message in [
+            "invalid search cursor; run linn search again",
+            "this store is not paired; use linn sync:pair or redeem an invitation",
+            "embedding index needs `linn index:rebuild` with this binary",
+            "index publication incomplete; run linn index:rebuild or linn sync",
+            "index publication incomplete; run linn index:rebuild",
+            "invalid sync inventory ordinal; run linn index:rebuild",
+            "lifecycle coverage mismatch; run linn index:rebuild",
+            "import publication failed; run linn index:rebuild:",
+            "incompatible daemon protocol/compatibility/schema/store; use a current Linn CLI, or run linn daemon:stop explicitly before switching versions",
+        ] {
+            let cmd = "linn --store 'example'";
+            let suffix = " (id: linn sync)";
+            assert_eq!(
+                super::recovery_text(format!("{message}{suffix}"), cmd),
+                message.replace("linn ", &format!("{cmd} ")) + suffix
+            );
+        }
+        assert!(!super::derived_damage(
+            "original record integrity: block coverage mismatch"
+        ));
     }
 
     #[test]
