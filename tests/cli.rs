@@ -284,6 +284,8 @@ async fn integrity_json_distinguishes_rebuildable_damage_from_original_damage() 
         .success()
     );
     for (sql, repairable) in [
+        ("UPDATE pos_relations SET identity='stale'", true),
+        ("UPDATE pos_relations SET data=x'5b5d'", true),
         ("DELETE FROM vectors", true),
         ("UPDATE records SET body_hash='bad'", false),
     ] {

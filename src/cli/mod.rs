@@ -1139,6 +1139,9 @@ fn derived_damage(message: &str) -> bool {
             "canonical index order mismatch"
                 | "unexpected navigation reference"
                 | "missing navigation reference"
+                | "stale POS publication"
+                | "invalid POS source"
+                | "POS source evidence mismatch"
         )
         || message.starts_with("exact index integrity: ")
         || message.starts_with("stem index integrity: ")
@@ -1151,6 +1154,9 @@ fn recovery_message(error: &Error) -> String {
 }
 fn recovery_text(message: String, cmd: &str) -> String {
     match message.as_str() {
+        "POS projection unavailable or stale; run index:rebuild" => {
+            return format!("POS projection unavailable or stale; run {cmd} index:rebuild");
+        }
         "invalid list cursor" | "store changed; start a new list" => {
             return format!("{message}. Run {} list again.", cmd);
         }
@@ -1263,6 +1269,29 @@ mod help_context_tests {
         assert!(!super::derived_damage(
             "original record integrity: block coverage mismatch"
         ));
+    }
+
+    #[test]
+    fn pos_repair_guidance_is_specific_to_derived_evidence() {
+        for reason in [
+            "stale POS publication",
+            "invalid POS source",
+            "POS source evidence mismatch",
+        ] {
+            assert!(super::derived_damage(reason));
+            assert!(!super::derived_damage(&format!(
+                "original record integrity: {reason}"
+            )));
+        }
+        for cmd in ["linn", "linn --store 'my db'"] {
+            assert_eq!(
+                super::recovery_text(
+                    "POS projection unavailable or stale; run index:rebuild".into(),
+                    cmd
+                ),
+                format!("POS projection unavailable or stale; run {cmd} index:rebuild")
+            );
+        }
     }
 
     #[test]
