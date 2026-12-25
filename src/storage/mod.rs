@@ -2613,16 +2613,7 @@ impl Store {
         .await?;
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_navigation");
-        // Header materialization already read the exact retained record
-        // totals. Only new physical rows needed a column-length decode.
-        let retained = prior.as_ref().map(|_| std::mem::take(&mut self.lookups));
         self.navigation_timed(&mut StartupTiming::new(), additions);
-        if let Some(retained) = retained {
-            for (record, old) in retained {
-                let lookup = self.lookups.get_mut(&record).expect("retained lookup");
-                lookup.length = old.length;
-            }
-        }
         self.persist_structure(additions).await?;
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_fallback");
@@ -2999,6 +2990,9 @@ impl Store {
         }
         // The BTreeMap traversal preserves the original scan's row order, including gaps.
         for (&id, block) in &self.rows {
+            if additions.is_some_and(|d| !d.ids.contains(&block.record)) {
+                continue;
+            }
             let lookup = self.lookups.get_mut(&block.record).unwrap();
             lookup.rows.push(id);
             lookup.count += 1;
@@ -3089,7 +3083,6 @@ impl Store {
         self.deep.clear();
         self.basenames.clear();
         self.links = Arc::new(HashMap::new());
-        let link = regex::Regex::new(r"\]\(([^)]+)\)").unwrap();
         let mut by_path = HashMap::<&str, Vec<&str>>::new();
         for record in self.records.values() {
             if let Some(path) = record.source_path.as_deref() {
@@ -3103,17 +3096,7 @@ impl Store {
                     self.basenames.entry(name).or_default().insert(r.id.clone());
                 }
             }
-            let dests: Vec<_> = link
-                .captures_iter(&r.body)
-                .map(|c| c[1].to_owned())
-                .collect();
-            let dir = Path::new(r.source_path.as_deref().unwrap_or(""))
-                .parent()
-                .unwrap_or(Path::new(""));
-            let paths: HashSet<_> = dests
-                .iter()
-                .map(|d| normalize_path(&dir.join(d.split('#').next().unwrap_or(""))))
-                .collect();
+            let (dests, paths) = link_destinations(r);
             let targets = dests
                 .iter()
                 .filter(|id| self.records.contains_key(*id))
@@ -3615,6 +3598,23 @@ fn column_lengths(bytes: &[u8]) -> Result<usize> {
     sizes[0]
         .checked_add(sizes[1])
         .ok_or_else(|| Error::Invalid("oversized FTS length".into()))
+}
+
+fn link_destinations(r: &Record) -> (Vec<String>, HashSet<String>) {
+    static LINK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\]\(([^)]+)\)").unwrap());
+    let dests: Vec<_> = LINK
+        .captures_iter(&r.body)
+        .map(|c| c[1].to_owned())
+        .collect();
+    let dir = Path::new(r.source_path.as_deref().unwrap_or(""))
+        .parent()
+        .unwrap_or(Path::new(""));
+    let paths: HashSet<_> = dests
+        .iter()
+        .map(|d| normalize_path(&dir.join(d.split('#').next().unwrap_or(""))))
+        .collect();
+    (dests, paths)
 }
 fn normalize_path(path: &Path) -> String {
     let mut out = PathBuf::new();

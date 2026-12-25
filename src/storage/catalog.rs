@@ -126,44 +126,108 @@ impl Store {
         if additions.is_none() {
             tx.execute("DELETE FROM record_read_index", ()).await?;
         }
-        let affected: HashSet<_> = additions
-            .into_iter()
-            .flat_map(|delta| &delta.ids)
-            .filter_map(|id| {
-                let r = &self.records[id];
-                r.close.as_ref().map(|c| &c.target).or(r.parent.as_ref())
-            })
-            .collect();
-        // Descending order vacates each UNIQUE ordinal before its new owner
-        // arrives. A close or child may invalidate an earlier unshifted row.
-        let update = tx.prepare(
-            "UPDATE record_read_index SET ordinal=?1,eligible=?2 WHERE record=?3 AND (ordinal!=?1 OR eligible!=?2)"
-        ).await?;
+        let mut expiry = BTreeMap::<String, (usize, usize)>::new();
+        expiry.insert(String::new(), (0, 0));
+        let mut count = self.records.len();
+        let mut ordinals = BTreeMap::new();
+        if let Some(delta) = additions {
+            // Recover exact buckets from the published suffix sums. Only
+            // accepted children and closes can retire an old contribution.
+            let mut rows = tx.query("SELECT expires,blocks,length FROM record_expiry_totals ORDER BY expires!='',expires DESC",()).await?;
+            let mut last = (0, 0);
+            while let Some(row) = rows.next().await? {
+                let totals = (row.get::<i64>(1)? as usize, row.get::<i64>(2)? as usize);
+                expiry.insert(row.get(0)?, (totals.0 - last.0, totals.1 - last.1));
+                last = totals;
+            }
+            drop(rows);
+            let targets: HashSet<_> = delta
+                .ids
+                .iter()
+                .map(|id| &self.records[id])
+                .filter(|r| r.state == "accepted")
+                .filter_map(|r| r.close.as_ref().map(|c| &c.target).or(r.parent.as_ref()))
+                .collect();
+            let targets = serde_json::to_string(&targets)?;
+            let mut rows = tx.query("SELECT i.expires,t.blocks,t.length FROM record_read_index i
+                JOIN record_index_totals t USING(record) WHERE (i.eligible&1)!=0 AND i.record IN (SELECT value FROM json_each(?))",[targets.as_str()]).await?;
+            let mut retired = HashSet::new();
+            while let Some(row) = rows.next().await? {
+                let key: String = row.get(0)?;
+                let bucket = expiry
+                    .get_mut(&key)
+                    .ok_or_else(|| Error::Invalid("missing expiry bucket".into()))?;
+                bucket.0 -= row.get::<i64>(1)? as usize;
+                bucket.1 -= row.get::<i64>(2)? as usize;
+                retired.insert(key);
+            }
+            drop(rows);
+            tx.execute("UPDATE record_read_index SET eligible=0 WHERE eligible!=0 AND record IN (SELECT value FROM json_each(?))",[targets]).await?;
+            for key in retired.into_iter().filter(|k| !k.is_empty()) {
+                let mut rows=tx.query("SELECT 1 FROM record_read_index WHERE (eligible&1)!=0 AND expires=? LIMIT 1",[key.as_str()]).await?;
+                if rows.next().await?.is_none() {
+                    expiry.remove(&key);
+                }
+            }
+            // Merge only the suffix. Descending writes vacate each UNIQUE
+            // ordinal before its next owner arrives.
+            let mut rows = tx
+                .query(
+                    "SELECT coalesce(max(ordinal)+1,0) FROM record_read_index",
+                    (),
+                )
+                .await?;
+            count = rows.next().await?.unwrap().get::<i64>(0)? as usize + delta.ids.len();
+            drop(rows);
+            let mut rows = tx
+                .query(
+                    "SELECT record FROM record_read_index WHERE record>=? ORDER BY record DESC",
+                    [delta.first()],
+                )
+                .await?;
+            let mut suffix = Vec::new();
+            while let Some(row) = rows.next().await? {
+                suffix.push(row.get::<String>(0)?);
+            }
+            drop(rows);
+            let update = tx
+                .prepare("UPDATE record_read_index SET ordinal=? WHERE record=?")
+                .await?;
+            let mut new = delta.ids.iter().rev().peekable();
+            let mut next = count;
+            for id in suffix {
+                while new.peek().is_some_and(|k| **k > id) {
+                    next -= 1;
+                    ordinals.insert(new.next().unwrap(), next);
+                }
+                next -= 1;
+                update.execute(params![next as i64, id]).await?;
+                update.reset();
+            }
+            for id in new {
+                next -= 1;
+                ordinals.insert(id, next);
+            }
+        }
         let insert = tx
             .prepare("INSERT INTO record_read_index VALUES(?,?,?,?)")
             .await?;
-        let mut expiry = BTreeMap::<String, (usize, usize)>::new();
-        expiry.insert(String::new(), (0, 0));
-        for (offset, (id, record)) in self.records.iter().rev().enumerate() {
-            let ordinal = self.records.len() - 1 - offset;
+        for (offset, (id, record)) in self.records.iter().enumerate() {
+            let ordinal = if additions.is_some() {
+                let Some(&ordinal) = ordinals.get(id) else {
+                    continue;
+                };
+                ordinal
+            } else {
+                offset
+            };
             let eligible = self.validity.eligible(record, "");
             let expires = record.stale_after.as_deref().unwrap_or("");
             let flags = i64::from(eligible) | (i64::from(eligible && record.body_nonblank()) << 1);
-            if let Some(delta) = additions
-                && !delta.ids.contains(id)
-            {
-                if id.as_str() >= delta.first() || affected.contains(id) {
-                    update
-                        .execute(params![ordinal as i64, flags, id.as_str()])
-                        .await?;
-                    update.reset();
-                }
-            } else {
-                insert
-                    .execute(params![id.as_str(), ordinal as i64, flags, expires])
-                    .await?;
-                insert.reset();
-            }
+            insert
+                .execute(params![id.as_str(), ordinal as i64, flags, expires])
+                .await?;
+            insert.reset();
             if eligible {
                 let totals = expiry.entry(expires.into()).or_default();
                 totals.0 += self.lookups[id].count;
@@ -193,7 +257,7 @@ impl Store {
                 .await?;
             insert.reset();
         }
-        self.record_count = self.records.len();
+        self.record_count = count;
         tx.execute(
             "INSERT OR REPLACE INTO projections VALUES('record-read-v1',?)",
             [serde_json::to_vec(&(
@@ -372,6 +436,9 @@ impl Store {
             ids.push(row.get::<String>(0)?);
         }
         self.load_record_headers(ids).await?;
+        self.finish_header_load().await
+    }
+    pub(super) async fn finish_header_load(&mut self) -> Result<()> {
         let mut rows = self
             .db
             .query("SELECT value FROM projections WHERE key='validity'", ())

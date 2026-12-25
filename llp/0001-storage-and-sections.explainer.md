@@ -956,14 +956,16 @@ secure-delete segments before commit. Gaps, erasure, legacy recovery,
 incompatible markers and explicit rebuild take the full construction path.
 Preserve first-occurrence surface order, lifecycle eligibility (including
 earlier targets), expiry totals, trees, links and global fallback projections.
-With a certified base, read existing headers and block metadata, parse only
-inserted originals and load old link sources by the partial index to resolve
-new targets. Merge prior surface counts and first-block order with new surface
+With a certified base, read retained block keys, owners and offsets. Parse only
+inserted originals. Load old link sources by the partial index to resolve
+new targets and probe IDs and indexed source paths for new links. Merge prior surface counts and first-block order with new surface
 occurrences. Update only changed surface rows and add newly resolved links.
 Extend accepted closure and supersession sets with the new records and
 update affected earlier targets. Shift catalog ordinals in descending order
 within the writer transaction. Reuse retained column totals and decode new
-physical rows only. Preserve exact expiry suffix sums, updating changed keys
+physical rows only. Recover expiry buckets by differencing prior suffix sums,
+subtract retired contributions once and add the new eligible totals. Preserve
+zero-block expiry groups until their last eligible record leaves, updating changed keys
 and removing obsolete keys. Merge forms and sentence occurrences by canonical block, preserving
 within-block order and duplicates. Reuse exact form and beam rows by input
 text, and sentence dictionary rows by immutable block occurrence. Recompute

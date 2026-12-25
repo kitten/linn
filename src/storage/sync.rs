@@ -842,7 +842,7 @@ mod schema_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("incremental.db");
         let records = ["b","d"].into_iter().map(|id| serde_json::from_value(serde_json::json!({
-            "id":id, "body":format!("# Cache policy {id}\n[Existing target](b) Cache invalidation uses CacheKey01. Check the second sentence here.\n## More\n{}","Several additional words about storage. ".repeat(50))
+            "id":id, "stale_after":if id=="b" {"2077-01-01"} else {"2100-01-01"}, "body":format!("# Cache policy {id}\n[Existing target](b) Cache invalidation uses CacheKey01. Check the second sentence here.\n## More\n{}","Several additional words about storage. ".repeat(50))
         })).unwrap()).collect();
         drop(Store::build(&path, records).await.unwrap());
         let replica = Replica::open(&path).await.unwrap();
@@ -935,8 +935,11 @@ mod schema_tests {
             }
             if id == "c" {
                 let mut inserted = item("cc");
-                let body = "Éclair heading words about CacheKey02. More words about storage here.";
-                let envelope = serde_json::json!({"id":"cc","body":body}).to_string();
+                let body =
+                    "Éclair [earlier](d) words about CacheKey02. More words about storage here.";
+                let envelope =
+                    serde_json::json!({"id":"cc","body":body,"stale_after":"2100-01-01"})
+                        .to_string();
                 inserted.envelope_hash = Some(hash(envelope.as_bytes()));
                 inserted.body_hash = Some(hash(body.as_bytes()));
                 inserted.envelope = Some(envelope);

@@ -48,7 +48,7 @@ impl Store {
         }
         self.make_rows();
         self.records_lazy = true;
-        self.materialize_records().await?;
+
         let mut sources = self
             .db
             .query(
@@ -62,34 +62,44 @@ impl Store {
         }
         drop(sources);
         self.load_records(links).await?;
+        // Old links can acquire new targets. Only links in inserted
+        // documents need to resolve against the old catalog.
+        let mut targets = HashSet::new();
+        let mut paths = HashSet::new();
+        for id in &delta.ids {
+            let (ids, destinations) = link_destinations(&self.records[id]);
+            targets.extend(ids);
+            paths.extend(destinations);
+        }
+        if !paths.is_empty() {
+            let mut rows=self.db.query("SELECT id FROM records WHERE json_extract(CAST(envelope AS TEXT),'$.source_path') IN (SELECT value FROM json_each(?))",[serde_json::to_string(&paths)?]).await?;
+            while let Some(row) = rows.next().await? {
+                targets.insert(row.get::<String>(0)?);
+            }
+        }
+        self.load_record_headers(targets).await?;
+        self.finish_header_load().await?;
         let mut blocks: Vec<_> = std::mem::take(&mut self.rows)
             .into_values()
             .map(|b| (None, b))
             .collect();
         let mut rows = self
             .db
-            .query(
-                "SELECT id,record,ordinal,heading,path,start,end FROM ordered_blocks ORDER BY id",
-                (),
-            )
+            .query("SELECT id,record,start FROM ordered_blocks ORDER BY id", ())
             .await?;
         while let Some(row) = rows.next().await? {
             let record: String = row.get(1)?;
-            let r = self
-                .records
-                .get(&record)
-                .ok_or_else(|| Error::Invalid("missing retained record".into()))?;
             blocks.push((
                 Some(row.get::<i64>(0)? as usize),
                 Block {
                     id: 0,
                     record,
-                    ordinal: row.get::<i64>(2)? as usize,
-                    heading: row.get(3)?,
-                    path: serde_json::from_slice(&row.get::<Vec<u8>>(4)?)?,
-                    start: row.get::<i64>(5)? as usize,
-                    end: row.get::<i64>(6)? as usize,
-                    hash: r.body_hash(),
+                    ordinal: 0,
+                    heading: String::new(),
+                    path: Vec::new(),
+                    start: row.get::<i64>(2)? as usize,
+                    end: 0,
+                    hash: String::new(),
                     text: String::new(),
                     words: HashSet::new(),
                     surface: HashSet::new(),
