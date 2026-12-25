@@ -98,14 +98,18 @@ pub struct Validity {
 impl Validity {
     pub fn project(records: &[Record]) -> Self {
         let mut value = Self::default();
-        for record in records.iter().filter(|r| r.state == "accepted") {
+        value.extend(records);
+        value
+    }
+
+    pub(super) fn extend<'a>(&mut self, records: impl IntoIterator<Item = &'a Record>) {
+        for record in records.into_iter().filter(|r| r.state == "accepted") {
             if let Some(close) = &record.close {
-                value.closed.insert(close.target.clone());
+                self.closed.insert(close.target.clone());
             } else if let Some(parent) = &record.parent {
-                value.superseded.insert(parent.clone());
+                self.superseded.insert(parent.clone());
             }
         }
-        value
     }
 
     pub fn eligible(&self, record: &Record, now: &str) -> bool {

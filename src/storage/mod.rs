@@ -529,7 +529,7 @@ impl Store {
             timing.mark("section-ids-read-map");
         }
         timing.mark("vectors-deferred");
-        st.statistics_timed(&mut timing, false).await?;
+        st.statistics_timed(&mut timing, None).await?;
         if projected {
             snapshot.rollback().await?;
             if st.structure_stamp == structure_version() {
@@ -2486,7 +2486,13 @@ impl Store {
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_blocks");
         self.block_count = self.rows.len();
-        self.validity = Validity::project(&self.records.values().cloned().collect::<Vec<_>>());
+        if let (Some(delta), Some(_)) = (additions, &prior) {
+            self.validity
+                .extend(delta.ids.iter().map(|id| &self.records[id]));
+        } else {
+            self.validity = Validity::default();
+            self.validity.extend(self.records.values());
+        }
         self.vectors.clear();
         // Storage keys never move on additions. Only the order used by
         // retrieval and matrix kernels is reprojected.
@@ -2597,11 +2603,23 @@ impl Store {
         self.beam_cache = None;
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_statistics");
-        self.statistics_timed(&mut StartupTiming::new(), prior.is_some())
-            .await?;
+        self.statistics_timed(
+            &mut StartupTiming::new(),
+            prior.as_ref().map(|p| p.ids.len()),
+        )
+        .await?;
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_navigation");
+        // Header materialization already read the exact retained record
+        // totals. Only new physical rows needed a column-length decode.
+        let retained = prior.as_ref().map(|_| std::mem::take(&mut self.lookups));
         self.navigation_timed(&mut StartupTiming::new(), additions);
+        if let Some(retained) = retained {
+            for (record, old) in retained {
+                let lookup = self.lookups.get_mut(&record).expect("retained lookup");
+                lookup.length = old.length;
+            }
+        }
         self.persist_structure(additions).await?;
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_fallback");
@@ -2622,13 +2640,12 @@ impl Store {
         self.complete_publication().await
     }
     async fn statistics(&mut self) -> Result<()> {
-        self.statistics_timed(&mut StartupTiming::new(), false)
-            .await
+        self.statistics_timed(&mut StartupTiming::new(), None).await
     }
     async fn statistics_timed(
         &mut self,
         timing: &mut StartupTiming,
-        incremental: bool,
+        retained_blocks: Option<usize>,
     ) -> Result<()> {
         self.memo_query = None;
         self.porter_cache.clear();
@@ -2660,7 +2677,7 @@ impl Store {
         }
         let mut result = self
             .db
-            .query("SELECT id,sz FROM ordered_lengths", ())
+            .query("SELECT o.id,d.sz FROM fts_docsize d JOIN block_order o ON o.physical=d.id WHERE d.id>?", [retained_blocks.unwrap_or(0) as i64])
             .await?;
         while let Some(row) = result.next().await? {
             if let Some(b) = self.rows.get_mut(&(row.get::<i64>(0)? as usize)) {
@@ -2668,7 +2685,7 @@ impl Store {
             }
         }
         timing.mark("fts-column-lengths");
-        if incremental {
+        if retained_blocks.is_some() {
             self.extend_dictionary().await?;
         } else {
             for b in self.rows.values() {

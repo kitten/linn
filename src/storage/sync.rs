@@ -136,6 +136,7 @@ impl Additions {
              JOIN projections c ON c.key='record-read-v1'
              JOIN projections m ON m.key='block-model-v1' AND m.value=?
              JOIN projections h ON h.key='record-headers-v1'
+             JOIN projections v ON v.key='validity'
              JOIN projections t ON t.key='record-totals-v1' AND t.value=s.value
              JOIN projections b ON b.key='basenames-v1' AND b.value=s.value
              WHERE s.key='structure'",
@@ -820,7 +821,7 @@ mod schema_tests {
                      CREATE TEMP TRIGGER stable_nav BEFORE DELETE ON main.nav_blocks
                      BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
                      CREATE TEMP TRIGGER stable_catalog BEFORE DELETE ON main.record_read_index
-                     WHEN old.record='b' AND EXISTS(SELECT 1 FROM records WHERE id='a')=0 BEGIN SELECT RAISE(ABORT,'stable catalog'); END;",
+                     BEGIN SELECT RAISE(ABORT,'stable catalog'); END;",
                     )
                     .await
                     .unwrap();
@@ -943,6 +944,7 @@ mod schema_tests {
             "UPDATE projections SET value=x'00' WHERE key='block-model-v1'",
             "UPDATE projections SET value=x'00' WHERE key='structure'",
             "DELETE FROM projections WHERE key='record-headers-v1'",
+            "DELETE FROM projections WHERE key='validity'",
             "DELETE FROM record_headers WHERE record='a'",
             "DELETE FROM record_index_totals WHERE record='b'",
             "DELETE FROM record_read_index WHERE record='c'",

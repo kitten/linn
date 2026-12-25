@@ -938,8 +938,11 @@ With a certified base, read existing headers and block metadata, parse only
 inserted originals and load old link sources by the partial index to resolve
 new targets. Merge prior surface counts and first-block order with new surface
 occurrences. Update only changed surface rows and add newly resolved links.
-Resolve eligibility, trees and expiry against the complete
-metadata. Merge forms and sentence occurrences by canonical block, preserving
+Extend accepted closure and supersession sets with the new records and
+update affected earlier targets. Shift catalog ordinals in descending order
+within the writer transaction. Reuse retained column totals and decode new
+physical rows only. Preserve exact expiry suffix sums, updating changed keys
+and removing obsolete keys. Merge forms and sentence occurrences by canonical block, preserving
 within-block order and duplicates. Reuse exact form and beam rows by input
 text, and sentence dictionary rows by immutable block occurrence. Recompute
 form document frequencies, section means, beam eligibility and dictionary

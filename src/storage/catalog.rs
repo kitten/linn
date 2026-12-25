@@ -123,32 +123,41 @@ impl Store {
             ));
         }
         drop(rows);
-        tx.execute("DELETE FROM record_expiry_totals", ()).await?;
-        if let Some(delta) = additions {
-            tx.execute(
-                "DELETE FROM record_read_index WHERE record>=?",
-                [delta.first()],
-            )
-            .await?;
-        } else {
+        if additions.is_none() {
             tx.execute("DELETE FROM record_read_index", ()).await?;
         }
-        // A child or close may change eligibility even before the first shifted ordinal.
-        let update = tx
-            .prepare("UPDATE record_read_index SET eligible=?1 WHERE record=?2 AND eligible!=?1")
-            .await?;
+        let affected: HashSet<_> = additions
+            .into_iter()
+            .flat_map(|delta| &delta.ids)
+            .filter_map(|id| {
+                let r = &self.records[id];
+                r.close.as_ref().map(|c| &c.target).or(r.parent.as_ref())
+            })
+            .collect();
+        // Descending order vacates each UNIQUE ordinal before its new owner
+        // arrives. A close or child may invalidate an earlier unshifted row.
+        let update = tx.prepare(
+            "UPDATE record_read_index SET ordinal=?1,eligible=?2 WHERE record=?3 AND (ordinal!=?1 OR eligible!=?2)"
+        ).await?;
         let insert = tx
             .prepare("INSERT INTO record_read_index VALUES(?,?,?,?)")
             .await?;
         let mut expiry = BTreeMap::<String, (usize, usize)>::new();
         expiry.insert(String::new(), (0, 0));
-        for (ordinal, (id, record)) in self.records.iter().enumerate() {
+        for (offset, (id, record)) in self.records.iter().rev().enumerate() {
+            let ordinal = self.records.len() - 1 - offset;
             let eligible = self.validity.eligible(record, "");
             let expires = record.stale_after.as_deref().unwrap_or("");
             let flags = i64::from(eligible) | (i64::from(eligible && record.body_nonblank()) << 1);
-            if additions.is_some_and(|delta| id.as_str() < delta.first()) {
-                update.execute(params![flags, id.as_str()]).await?;
-                update.reset();
+            if let Some(delta) = additions
+                && !delta.ids.contains(id)
+            {
+                if id.as_str() >= delta.first() || affected.contains(id) {
+                    update
+                        .execute(params![ordinal as i64, flags, id.as_str()])
+                        .await?;
+                    update.reset();
+                }
             } else {
                 insert
                     .execute(params![id.as_str(), ordinal as i64, flags, expires])
@@ -161,8 +170,14 @@ impl Store {
                 totals.1 += self.lookups[id].length;
             }
         }
+        tx.execute("DELETE FROM record_expiry_totals WHERE expires NOT IN (SELECT value FROM json_each(?))",
+            [serde_json::to_string(&expiry.keys().collect::<Vec<_>>())?]).await?;
         let insert = tx
-            .prepare("INSERT INTO record_expiry_totals VALUES(?,?,?)")
+            .prepare(
+                "INSERT INTO record_expiry_totals VALUES(?,?,?)
+                ON CONFLICT(expires) DO UPDATE SET blocks=excluded.blocks,length=excluded.length
+                WHERE blocks<>excluded.blocks OR length<>excluded.length",
+            )
             .await?;
         // Empty expiry is immortal; all other rows are suffix sums including it.
         let mut suffix = expiry[""];
