@@ -36,6 +36,26 @@ impl Store {
         Ok(serde_json::to_vec(&(POS_IDENTITY, &self.structure_stamp))?)
     }
 
+    // A certified addition preserves the generation of physical annotation
+    // rows. Never apply its mapping to another structural publication.
+    async fn pos_generation(&self) -> Result<Vec<u8>> {
+        let mut rows = self
+            .db
+            .query(
+                "SELECT value FROM projections WHERE key='pos-generation-v1'",
+                (),
+            )
+            .await?;
+        if let Some(row) = rows.next().await? {
+            let (stamp, generation): (Vec<u8>, Vec<u8>) =
+                serde_json::from_slice(&row.get::<Vec<u8>>(0)?)?;
+            if stamp == self.structure_stamp {
+                return Ok(generation);
+            }
+        }
+        Ok(self.structure_stamp.clone())
+    }
+
     async fn pair_lookup_ready(&self) -> Result<bool> {
         let mut rows = self
             .db
@@ -59,7 +79,7 @@ impl Store {
         self.verify_source_version(&tx).await?;
         let mut rows = tx.query(
             "SELECT count(*) FROM pos_relations p JOIN sections s ON s.id=p.block AND s.record=p.record JOIN records r ON r.id=p.record AND r.body_hash=p.body_hash WHERE p.identity=? AND p.generation=?",
-            libsql::params![POS_IDENTITY, self.structure_stamp.clone()],
+            libsql::params![POS_IDENTITY, self.pos_generation().await?],
         ).await?;
         let valid = rows.next().await?.unwrap().get::<i64>(0)? as usize;
         drop(rows);
@@ -511,11 +531,24 @@ impl Store {
         drop(existing);
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        tx.execute(
-            "DELETE FROM pos_relations WHERE block NOT IN (SELECT id FROM sections)",
-            (),
-        )
-        .await?;
+        let generation = if incremental {
+            // The prior marker covers every surviving row. Mutating even one
+            // row directly invalidates it before this path can be selected.
+            let mut rows = tx
+                .query("SELECT generation FROM pos_relations LIMIT 1", ())
+                .await?;
+            match rows.next().await? {
+                Some(row) => row.get::<Vec<u8>>(0)?,
+                None => self.structure_stamp.clone(),
+            }
+        } else {
+            tx.execute(
+                "DELETE FROM pos_relations WHERE block NOT IN (SELECT id FROM sections)",
+                (),
+            )
+            .await?;
+            self.structure_stamp.clone()
+        };
         for (block, record, hash, data) in prepared {
             tx.execute("DELETE FROM pos_relations WHERE block=(SELECT physical FROM block_order WHERE id=?)", [block as i64])
                 .await?;
@@ -526,15 +559,22 @@ impl Store {
                     record,
                     hash,
                     POS_IDENTITY,
-                    self.structure_stamp.clone(),
+                    generation.clone(),
                     data
                 ],
             )
             .await?;
         }
+        if !incremental {
+            tx.execute(
+                "UPDATE pos_relations SET generation=?1 WHERE generation IS NOT ?1",
+                [generation.clone()],
+            )
+            .await?;
+        }
         tx.execute(
-            "UPDATE pos_relations SET generation=?",
-            [self.structure_stamp.clone()],
+            "INSERT OR REPLACE INTO projections VALUES('pos-generation-v1',?)",
+            [serde_json::to_vec(&(&self.structure_stamp, generation))?],
         )
         .await?;
         tx.execute(
@@ -569,7 +609,7 @@ impl Store {
             let sources: Vec<_> = chunk.iter().map(|id| (*id, &self.rows[id].hash)).collect();
             let mut rows = self.db.query(
                 "SELECT p.block,CAST(q.key AS INTEGER),EXISTS(SELECT 1 FROM ordered_pairs l WHERE l.left_key=json_extract(q.value,'$[0]') AND l.right_key=json_extract(q.value,'$[1]') AND l.block=p.block) FROM json_each(?1) s JOIN ordered_pos p ON p.block=json_extract(s.value,'$[0]') AND p.body_hash=json_extract(s.value,'$[1]'),json_each(?2) q WHERE p.identity=?3 AND p.generation=?4 ORDER BY p.block,CAST(q.key AS INTEGER)",
-                libsql::params![serde_json::to_string(&sources)?,keys.clone(),POS_IDENTITY,self.structure_stamp.clone()],
+                libsql::params![serde_json::to_string(&sources)?,keys.clone(),POS_IDENTITY,self.pos_generation().await?],
             ).await?;
             let mut count = 0;
             while let Some(row) = rows.next().await? {
@@ -600,7 +640,7 @@ impl Store {
     pub(crate) async fn projected_pos_bonus(&self, id: usize, pairs: &[Pair]) -> Result<f64> {
         let started = std::time::Instant::now();
         let row = &self.rows[&id];
-        let mut rows=self.db.query("SELECT data FROM ordered_pos WHERE block=? AND body_hash=? AND identity=? AND generation=?",libsql::params![id as i64,row.hash.clone(),POS_IDENTITY,self.structure_stamp.clone()]).await?;
+        let mut rows=self.db.query("SELECT data FROM ordered_pos WHERE block=? AND body_hash=? AND identity=? AND generation=?",libsql::params![id as i64,row.hash.clone(),POS_IDENTITY,self.pos_generation().await?]).await?;
         let Some(stored) = rows.next().await? else {
             return Err(crate::error::Error::Invalid(
                 "POS projection unavailable or stale; run index:rebuild".into(),
@@ -897,7 +937,7 @@ impl Store {
             let keys: Vec<_> = chunk.iter().map(|id| (*id, &self.rows[id].hash)).collect();
             let mut rows=self.db.query(
                 "SELECT p.block,p.data FROM json_each(?1) s JOIN ordered_pos p ON p.block=json_extract(s.value,'$[0]') AND p.body_hash=json_extract(s.value,'$[1]') WHERE p.identity=?2 AND p.generation=?3 ORDER BY p.block",
-                libsql::params![serde_json::to_string(&keys)?,POS_IDENTITY,self.structure_stamp.clone()],
+                libsql::params![serde_json::to_string(&keys)?,POS_IDENTITY,self.pos_generation().await?],
             ).await?;
             let mut count = 0;
             while let Some(row) = rows.next().await? {

@@ -809,6 +809,8 @@ mod schema_tests {
                      BEGIN SELECT RAISE(ABORT,'stable section'); END;
                      CREATE TEMP TRIGGER stable_pos BEFORE DELETE ON main.pos_relations
                      BEGIN SELECT RAISE(ABORT,'stable pos'); END;
+                     CREATE TEMP TRIGGER stable_generation BEFORE UPDATE ON main.pos_relations
+                     BEGIN SELECT RAISE(ABORT,'retained POS row changed'); END;
                      CREATE TEMP TRIGGER stable_headers BEFORE DELETE ON main.record_headers
                      BEGIN SELECT RAISE(ABORT,'stable header'); END;
                      CREATE TEMP TRIGGER stable_surface BEFORE DELETE ON main.nav_surface
@@ -853,7 +855,7 @@ mod schema_tests {
             replica
                 .db
                 .execute_batch(
-                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
+                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_generation; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
                 )
                 .await
                 .unwrap();

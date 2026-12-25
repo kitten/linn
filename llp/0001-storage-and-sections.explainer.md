@@ -693,7 +693,10 @@ temporary mapping with the publication. Explicit rebuild and legacy pending
 recovery recompute annotations. Forget need not retag surviving documents.
 An intact replica-base-v1 marker certifies the prior publication's POS identity,
 generation and validated unit boundaries. When additions preserve physical
-keys, prepare only new annotations and advance the generation on retained rows.
+keys, prepare only new annotations. Retain the shared physical generation
+and bind it atomically to the new structural generation in pos-generation-v1.
+Readers require that exact binding or the original per-row structural stamp.
+A full publication resets the physical generation to the structural stamp.
 Loss of this marker requires revalidation before reuse.
 Normal open neither tags the corpus nor loads a global POS map. Candidate reads
 require matching body, structural generation and exact resource/mapping identity.
