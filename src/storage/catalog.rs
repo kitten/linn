@@ -298,6 +298,16 @@ impl Store {
         means: &[(usize, Vec<f32>)],
         proposals: &[String],
     ) -> Result<()> {
+        let blocks: Vec<_> = means.iter().map(|(block, _)| *block).collect();
+        self.publish_changed_fallback_reads(&blocks, means, proposals)
+            .await
+    }
+    pub(crate) async fn publish_changed_fallback_reads(
+        &self,
+        blocks: &[usize],
+        means: &[(usize, Vec<f32>)],
+        proposals: &[String],
+    ) -> Result<()> {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let mut rows = tx
@@ -316,17 +326,30 @@ impl Store {
             ));
         }
         drop(rows);
-        let blocks: Vec<_> = means.iter().map(|(block, _)| *block).collect();
+        let ordinals: HashMap<_, _> = blocks
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        let order = serde_json::to_string(blocks)?;
+        tx.execute(
+            "UPDATE section_means AS m SET ordinal=j.key FROM json_each(?) j
+             JOIN block_order o ON o.id=j.value WHERE m.block=o.physical AND m.ordinal!=j.key",
+            [order.as_str()],
+        )
+        .await?;
         tx.execute(
             "DELETE FROM section_means WHERE block NOT IN
             (SELECT o.physical FROM json_each(?) j JOIN block_order o ON o.id=j.value)",
-            [serde_json::to_string(&blocks)?],
+            [order],
         )
         .await?;
         let insert = tx.prepare("INSERT INTO section_means VALUES((SELECT physical FROM block_order WHERE id=?),?,?)
                 ON CONFLICT(block) DO UPDATE SET ordinal=excluded.ordinal,emb=excluded.emb
                 WHERE ordinal!=excluded.ordinal OR emb IS NOT excluded.emb").await?;
-        for (ordinal, (block, vector)) in means.iter().enumerate() {
+        for (block, vector) in means {
+            let ordinal = ordinals[block];
             let bytes: Vec<u8> = vector.iter().flat_map(|v| v.to_le_bytes()).collect();
             insert
                 .execute(params![*block as i64, ordinal as i64, bytes])

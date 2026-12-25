@@ -425,10 +425,18 @@ dimensions and metadata counts before use. Empty arrays are valid. On additions
 retain whole chunks whose rows still occur bit for bit, respecting multiplicity.
 Append unmatched rows and repack chunks containing obsolete rows. Restore the
 exact canonical matrix before any scoring, expansion or numerical operation.
+A certified writer validates chunk lengths and the inverse permutation without
+reading retained arrays. Map form and beam rows by exact input and sentence
+rows by dictionary ordinal. Read affected chunks on retirement. Preserve a
+physical section mean only if its complete ordered input row sequence is
+unchanged, including repetitions and the document-frequency cutoff.
 
 Sentence storage keeps one row per bit-identical vector, in first-occurrence
 order, plus an ordinal for every original sentence. Equality includes all float32
-bits, including signed zero; hash collisions must still compare complete rows.
+bits, including signed zero. The manifest may cache the first eight SHA-256
+bytes of each little-endian row as a little-endian integer. Compute missing
+fingerprints from legacy stored rows on the next extension. Use these only to
+select candidates and compare complete rows even when fingerprints match.
 Before scoring, expand the dictionary to the full original matrix in original
 sentence order. Do not score the smaller dictionary or remove repeated candidates.
 Forms and beam arrays retain their ordinary packed representation. A legacy

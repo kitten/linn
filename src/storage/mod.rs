@@ -5,7 +5,7 @@ mod incremental;
 pub mod listing;
 pub mod mesh;
 mod migrations;
-mod packed;
+pub(crate) mod packed;
 mod publication;
 pub(crate) use publication::{LiveLinks, ReadBarrier, read_barrier};
 pub mod record;
@@ -698,10 +698,7 @@ impl Store {
         let mut result=self.db.query("SELECT count(*) FROM fallback_artifacts WHERE generation=? AND model=? AND kind IN ('forms','beam','sentences')",params![self.structure_stamp.clone(),crate::language::embedding::ARTIFACT_MODEL]).await?;
         Ok(result.next().await?.unwrap().get::<i64>(0)? == 3)
     }
-    pub(crate) async fn publish_fallback_artifacts(
-        &self,
-        artifacts: &[(&str, Vec<u8>, &crate::retrieval::similarity::Matrix)],
-    ) -> Result<()> {
+    async fn numerical_transaction(&self) -> Result<publication::Transaction> {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let mut ready = tx
@@ -720,6 +717,13 @@ impl Store {
             ));
         }
         drop(ready);
+        Ok(tx)
+    }
+    pub(crate) async fn publish_fallback_artifacts(
+        &self,
+        artifacts: &[(&str, Vec<u8>, &crate::retrieval::similarity::Matrix)],
+    ) -> Result<()> {
+        let tx = self.numerical_transaction().await?;
         let manifest = tx
             .prepare("INSERT OR REPLACE INTO fallback_artifacts VALUES(?,?,?,?,?)")
             .await?;

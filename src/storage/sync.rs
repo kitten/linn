@@ -985,8 +985,15 @@ mod schema_tests {
         // Include late link targets, duplicate form spellings and sentence rows.
         for batch in 0..3 {
             for i in 0..9 {
+                // Eight documents qualify. The ninth retires only this form
+                // from earlier means while preserving other occurrences.
+                let rare = if batch == 0 && i == 8 {
+                    ""
+                } else {
+                    " RareKey88 RareKey88"
+                };
                 let body = format!(
-                    "# CaseKey01 and alphaBeta{i}\nUnique{} words for this document. A shared second sentence appears here. [guide](target.md)\n## Next\nCaseKey01 has repeated content.",
+                    "# CaseKey01 and alphaBeta{i}{rare}\nUnique{} words for this document. A shared second sentence appears here. [guide](target.md)\n## Next\nCaseKey01 has repeated content.",
                     (b'a' + (9 * batch + i) as u8) as char
                 );
                 let id = format!("{}-{batch}-{i}", &hash(body.as_bytes())[..16]);

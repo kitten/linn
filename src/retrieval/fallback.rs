@@ -15,6 +15,8 @@ pub(crate) const SENTENCE_DICTIONARY: &str = "sentences-dictionary-v1";
 struct SentenceDictionary {
     blocks: Vec<usize>,
     order: Vec<u32>,
+    #[serde(default)]
+    fingerprints: Vec<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,80 +38,10 @@ impl std::ops::Deref for Forms {
     }
 }
 use crate::retrieval::similarity::Matrix;
-pub(crate) struct Previous {
-    pub(crate) ids: HashMap<usize, usize>,
-    forms: (Vec<Form>, Matrix),
-    beam: (Vec<String>, Matrix),
-    sentences: (SentenceDictionary, Matrix),
-}
+mod incremental;
+pub(crate) use incremental::Previous;
+
 impl Store {
-    pub(crate) async fn previous_fallbacks(&self, count: usize) -> Result<Option<Previous>> {
-        let Some(forms) = self.fallback_artifact::<Vec<Form>>("forms").await? else {
-            return Ok(None);
-        };
-        let Some(beam) = self.fallback_artifact::<Vec<String>>("beam").await? else {
-            return Ok(None);
-        };
-        let Some(sentences) = self
-            .fallback_artifact::<SentenceDictionary>(SENTENCE_DICTIONARY)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let valid = |id: &usize| (1..=count).contains(id);
-        if forms.0.len() != forms.1.row_count()
-            || beam.0.len() != beam.1.row_count()
-            || !forms.0.iter().all(|f| f.rows.iter().all(valid))
-            || sentences.0.blocks.len() != sentences.0.order.len()
-            || !sentences.0.blocks.iter().all(valid)
-            || sentences
-                .0
-                .order
-                .iter()
-                .any(|i| *i as usize >= sentences.1.row_count())
-        {
-            return Ok(None);
-        }
-        Ok(Some(Previous {
-            ids: HashMap::new(),
-            forms,
-            beam,
-            sentences,
-        }))
-    }
-    pub(crate) async fn extend_fallbacks(&mut self, old: Previous) -> Result<()> {
-        self.form_cache = Some(self.build_forms(Some(&old))?);
-        let proposals = self.beam_proposals();
-        let saved = old
-            .beam
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.as_str(), old.beam.1.row(i)))
-            .collect();
-        let matrix = Matrix::owned(self.encode_missing(&proposals, &saved)?);
-        self.beam_cache = Some(std::sync::Arc::new(crate::storage::BeamCache {
-            proposals,
-            matrix,
-        }));
-        // Retained blocks have no body loaded. The ordinary sentence splitter
-        // therefore only contributes occurrences from the inserted blocks.
-        let new = self.sentence_data().await?;
-        let (meta, dictionary) = old.sentences;
-        let mut occurrences: Vec<_> = meta
-            .blocks
-            .iter()
-            .zip(meta.order)
-            .map(|(id, index)| (old.ids[id], dictionary.row(index as usize)))
-            .collect();
-        occurrences.extend(new.0.iter().enumerate().map(|(i, id)| (*id, new.1.row(i))));
-        occurrences.sort_by_key(|(id, _)| *id);
-        let blocks = occurrences.iter().map(|(id, _)| *id).collect();
-        let (dictionary, order) =
-            Matrix::dictionary_rows(occurrences.into_iter().map(|(_, v)| v), 512);
-        self.publish_prepared_fallbacks(SentenceDictionary { blocks, order }, dictionary)
-            .await
-    }
     async fn checklist(&mut self, card: &Card, q: &str, hyphens: bool) -> Result<bool> {
         let Some(b) = self.rows.get(&card.section) else {
             return Ok(false);
@@ -276,11 +208,16 @@ impl Store {
             self.form_cache = Some(forms.clone());
             return Ok(forms);
         }
-        let forms = self.build_forms(None)?;
+        let metadata = self.form_metadata(None);
+        let vectors = self.text_rows_full(metadata.iter().map(|f| f.text.as_str()))?;
+        let forms = std::sync::Arc::new(Forms {
+            metadata,
+            matrix: Matrix::owned(vectors).into(),
+        });
         self.form_cache = Some(forms.clone());
         Ok(forms)
     }
-    fn build_forms(&mut self, prior: Option<&Previous>) -> Result<std::sync::Arc<Forms>> {
+    fn form_metadata(&self, prior: Option<&Previous>) -> Vec<Form> {
         let tricky: &Regex = {
             static REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
                 Regex::new(r"[A-Za-z]+(?:[_-][A-Za-z0-9]+)+|[A-Za-z][A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]*\d[A-Za-z0-9]*").unwrap()
@@ -289,12 +226,10 @@ impl Store {
         };
         let mut forms = BTreeMap::<String, (Vec<String>, Vec<usize>, usize)>::new();
         let mut retained = BTreeMap::<usize, Vec<&Form>>::new();
-        let mut vectors = HashMap::new();
         if let Some(old) = prior {
-            let mut ordered: Vec<_> = old.forms.0.iter().enumerate().collect();
-            ordered.sort_by_key(|(_, f)| f.order);
-            for (index, f) in ordered {
-                vectors.insert(f.text.as_str(), old.forms.1.row(index));
+            let mut ordered: Vec<_> = old.forms.iter().collect();
+            ordered.sort_by_key(|f| f.order);
+            for f in ordered {
                 for &id in &f.rows {
                     retained.entry(old.ids[&id]).or_default().push(f);
                 }
@@ -334,29 +269,23 @@ impl Store {
                 entry.1.push(b.id);
             }
         }
-        let texts: Vec<_> = forms.keys().cloned().collect();
-        let vectors = self.encode_missing(&texts, &vectors)?;
-        let forms = std::sync::Arc::new(Forms {
-            matrix: crate::retrieval::similarity::Matrix::owned(vectors).into(),
-            metadata: forms
-                .into_iter()
-                .map(|(text, (pieces, rows, order))| {
-                    let df = rows
-                        .iter()
-                        .map(|id| &self.rows[id].record)
-                        .collect::<HashSet<_>>()
-                        .len();
-                    Form {
-                        text,
-                        pieces,
-                        rows,
-                        df,
-                        order,
-                    }
-                })
-                .collect(),
-        });
-        Ok(forms)
+        forms
+            .into_iter()
+            .map(|(text, (pieces, rows, order))| {
+                let df = rows
+                    .iter()
+                    .map(|id| &self.rows[id].record)
+                    .collect::<HashSet<_>>()
+                    .len();
+                Form {
+                    text,
+                    pieces,
+                    rows,
+                    df,
+                    order,
+                }
+            })
+            .collect()
     }
     async fn form_vectors<'a>(
         &self,
@@ -384,20 +313,11 @@ impl Store {
             .cloned()
             .collect()
     }
-    fn encode_missing(
+    fn text_rows_full<'a>(
         &mut self,
-        texts: &[String],
-        saved: &HashMap<&str, &[f32]>,
+        texts: impl Iterator<Item = &'a str>,
     ) -> Result<Vec<Vec<f32>>> {
-        let mut rows = Vec::with_capacity(texts.len());
-        for text in texts {
-            rows.push(if let Some(row) = saved.get(text.as_str()) {
-                row.to_vec()
-            } else {
-                self.encoder()?.encode(text)
-            });
-        }
-        Ok(rows)
+        texts.map(|text| Ok(self.encoder()?.encode(text))).collect()
     }
     async fn beam_data(&mut self) -> Result<std::sync::Arc<crate::storage::BeamCache>> {
         if self.beam_cache.is_none() {
@@ -407,7 +327,7 @@ impl Store {
                 } else {
                     self.load_surface_dictionary().await?;
                     let proposals = self.beam_proposals();
-                    let vectors = self.encode_missing(&proposals, &HashMap::new())?;
+                    let vectors = self.text_rows_full(proposals.iter().map(String::as_str))?;
                     let matrix = crate::retrieval::similarity::Matrix::owned(vectors);
                     (proposals, matrix)
                 };
@@ -804,6 +724,7 @@ impl Store {
         self.publish_prepared_fallbacks(
             SentenceDictionary {
                 blocks: sentences.0.clone(),
+                fingerprints: incremental::fingerprints(&dictionary),
                 order,
             },
             dictionary,
@@ -1279,12 +1200,9 @@ impl Store {
         Ok(addressed)
     }
 }
-fn section_means(
-    forms: &Forms,
-    matrix: &crate::retrieval::similarity::Matrix,
-) -> Vec<(usize, Vec<f32>)> {
-    let mut acc = Vec::<(usize, Vec<f32>, usize)>::new();
-    let mut positions = HashMap::<usize, usize>::new();
+fn mean_inputs(forms: &[Form]) -> Vec<(usize, Vec<usize>)> {
+    let mut inputs = Vec::<(usize, Vec<usize>)>::new();
+    let mut positions = HashMap::new();
     let mut ordered: Vec<_> = forms
         .iter()
         .enumerate()
@@ -1292,22 +1210,32 @@ fn section_means(
         .collect();
     ordered.sort_by_key(|(_, f)| f.order);
     for (index, form) in ordered {
-        let vector = matrix.row(index);
-        for sid in &form.rows {
-            if let Some(&position) = positions.get(sid) {
-                let (_, sum, n) = &mut acc[position];
-                for (a, b) in sum.iter_mut().zip(vector) {
-                    *a += *b;
-                }
-                *n += 1;
-            } else {
-                positions.insert(*sid, acc.len());
-                acc.push((*sid, vector.to_vec(), 1));
-            }
+        for &id in &form.rows {
+            let position = *positions.entry(id).or_insert_with(|| {
+                inputs.push((id, Vec::new()));
+                inputs.len() - 1
+            });
+            inputs[position].1.push(index);
         }
     }
-    acc.into_iter()
-        .map(|(sid, sum, n)| (sid, unit(sum.iter().map(|v| v / n as f32).collect())))
+    inputs
+}
+
+fn mean<'a>(mut rows: impl ExactSizeIterator<Item = &'a [f32]>) -> Vec<f32> {
+    let n = rows.len();
+    let mut sum = rows.next().expect("nonempty form inputs").to_vec();
+    for row in rows {
+        for (a, b) in sum.iter_mut().zip(row) {
+            *a += *b;
+        }
+    }
+    unit(sum.iter().map(|v| v / n as f32).collect())
+}
+
+fn section_means(forms: &Forms, matrix: &Matrix) -> Vec<(usize, Vec<f32>)> {
+    mean_inputs(forms)
+        .into_iter()
+        .map(|(id, indices)| (id, mean(indices.into_iter().map(|i| matrix.row(i)))))
         .collect()
 }
 fn has_cards(calls: &[Call]) -> bool {
