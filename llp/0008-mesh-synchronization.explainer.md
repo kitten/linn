@@ -1995,7 +1995,9 @@ typed result. Notices and instructions go to stderr. Peer IDs identify
 account-owned store instances, not machines.
 
 Sync progress uses stderr and the shared presentation/cleanup rules in
-LLP 0009#transient-progress. Peer collection/distribution counts include this peer
+LLP 0009#transient-progress. Keep traversal details and individual missing direct
+routes in detailed plain and structured reports. Human output shows transfer
+phases and actual peer failures. Detailed peer collection/distribution counts include this peer
 and show cohort denominators. Include the round/level, direct-round completion,
 reached count, pending assignments and the `discovery_expired` window state; distinguish prior-round distribution from
 final-round coverage. Publish snapshots after each assignment outcome and durably committed peer

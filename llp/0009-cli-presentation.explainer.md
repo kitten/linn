@@ -78,7 +78,9 @@ Unreachable peers have one human diagnostic rather than separate phase and failu
 lines. Keep other failure reasons and recovery instructions on the same line. The final human
 summary leads with completion or partial status, then stores synced and changes
 applied locally. It never claims that no local changes proves all stores are up
-to date. Partial results retain connection warnings and repair/retry diagnostics.
+to date. Partial results retain unreachable peers, discovery expiry and repair/retry
+diagnostics. Omit individual missing direct routes from human summaries because
+a peer can still be reached through another route.
 Plain sync summaries and progress retain their existing detailed format.
 
 Human sync status presents transport, relay and discovery on separate labelled
@@ -158,7 +160,10 @@ Combining sequences and emoji clusters remain whole, and wide characters consume
 their display columns rather than a single character slot. Clear the row with carriage return and erase-line before a redraw,
 and flush writes and clears. Deduplicate identical messages, but inspect resize
 before deduplication. On an observed width change, stop erasing and fall back to
-line output because reflow can move the old status across rows.
+line output because reflow can move the old status across rows. Keep the human
+formatter after resize. In human line output show each phase transition once,
+without appending spinner frames or same-phase counter updates. Continue to show
+each checked peer.
 
 Limit same-phase redraws to five per second; phase changes remain immediate.
 An async 200-millisecond presentation timer animates the Braille frames

@@ -219,6 +219,7 @@ pub(super) struct ProgressRenderer {
     phase: Option<u8>,
     drawn: Option<std::time::Instant>,
     columns: Option<usize>,
+    human: bool,
     interactive: bool,
     active: bool,
     message: Option<(u8, String)>,
@@ -236,6 +237,7 @@ impl ProgressRenderer {
             phase: None,
             drawn: None,
             columns: None,
+            human: interactive,
             interactive,
             active: false,
             message: None,
@@ -243,24 +245,7 @@ impl ProgressRenderer {
         }
     }
     pub(super) fn render(&mut self, progress: &crate::mesh::status::Progress) {
-        let (phase, line) = match progress {
-            crate::mesh::status::Progress::Admitted(_) => (
-                0,
-                "Joined the mesh. Starting the requested first sync.".into(),
-            ),
-            crate::mesh::status::Progress::Sync(job) => (
-                job.phase as u8 + 1,
-                if self.interactive {
-                    human_progress_line(job)
-                } else {
-                    progress_line(job)
-                },
-            ),
-            crate::mesh::status::Progress::Checked(probe) => (
-                self.phase.unwrap_or(0).wrapping_add(1),
-                checked_peer_text(super::presentation::Style(self.interactive), probe),
-            ),
-        };
+        let (phase, line) = self.format_progress(progress);
         self.message = Some((phase, line.clone()));
         let _ = self.draw(
             &line,
@@ -273,6 +258,26 @@ impl ProgressRenderer {
             },
             &mut std::io::stderr().lock(),
         );
+    }
+    fn format_progress(&self, progress: &crate::mesh::status::Progress) -> (u8, String) {
+        match progress {
+            crate::mesh::status::Progress::Admitted(_) => (
+                0,
+                "Joined the mesh. Starting the requested first sync.".into(),
+            ),
+            crate::mesh::status::Progress::Sync(job) => (
+                job.phase as u8 + 1,
+                if self.human {
+                    human_progress_line(job)
+                } else {
+                    progress_line(job)
+                },
+            ),
+            crate::mesh::status::Progress::Checked(probe) => (
+                self.phase.unwrap_or(0).wrapping_add(1),
+                checked_peer_text(super::presentation::Style(self.human), probe),
+            ),
+        }
     }
     pub(super) async fn execute(
         &mut self,
@@ -320,7 +325,7 @@ impl ProgressRenderer {
         let Some((phase, message)) = self.message.clone() else {
             return Ok(());
         };
-        let Some(columns) = width else {
+        let Some(columns) = width.filter(|w| *w > 1) else {
             return Ok(());
         };
         let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -364,6 +369,11 @@ impl ProgressRenderer {
             self.columns = Some(columns);
             self.drawn = Some(now);
         } else {
+            // A resize ends animation, but keep the human format and avoid
+            // logging each subsequent counter update or spinner frame.
+            if self.human && self.phase == Some(phase) {
+                return Ok(());
+            }
             writeln!(out, "{line}")?;
         }
         out.flush()?;
@@ -511,15 +521,6 @@ fn human_summary(report: &crate::mesh::jobs::Report) -> String {
             .is_some_and(|s| s.discovery_expired)
     {
         text.push_str("\nStopped looking for more stores; transfers already started kept running.");
-    }
-    if let Some(state) = &report.traversal {
-        for (source, target) in &state.no_known_direct_routes {
-            let source = crate::mesh::names::reference(source, &report.names);
-            let target = crate::mesh::names::reference(target, &report.names);
-            text.push_str(&format!(
-                "\nNo known direct connection between peers (from {source} to {target})"
-            ));
-        }
     }
     text
 }
@@ -1574,6 +1575,55 @@ mod progress_tests {
         assert_eq!(screen.row, b"final");
         renderer.clear(Some(40), &mut screen).unwrap();
     }
+    #[test]
+    fn resize_keeps_human_phases_without_logging_frames_or_counter_updates() {
+        use crate::mesh::{
+            jobs::{Phase, Report},
+            status::{Job, Progress, Traversal},
+        };
+        let mut renderer = ProgressRenderer::new(true);
+        let mut screen = Screen::default();
+        let now = Instant::now();
+        let mut job = Job {
+            id: String::new(),
+            phase: Phase::Collecting,
+            report: Report {
+                traversal: Some(Box::new(Traversal {
+                    discovery_expired: true,
+                    no_known_direct_routes: vec![("source".into(), "target".into())],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        };
+        assert!(!human_summary(&job.report).contains("source"));
+        assert!(summary(&job.report).contains("source"));
+        renderer.message = Some(renderer.format_progress(&Progress::Sync(job.clone())));
+        renderer.spin(now, Some(80), &mut screen).unwrap();
+        renderer
+            .spin(now + Duration::from_secs(1), Some(40), &mut screen)
+            .unwrap();
+        for received in [239, 256, 555] {
+            job.report.received = received;
+            let (phase, line) = renderer.format_progress(&Progress::Sync(job.clone()));
+            renderer
+                .draw(&line, phase, now, Some(40), &mut screen)
+                .unwrap();
+        }
+        job.phase = Phase::Distributing;
+        let (phase, line) = renderer.format_progress(&Progress::Sync(job));
+        renderer
+            .draw(&line, phase, now, Some(40), &mut screen)
+            .unwrap();
+        assert_eq!(
+            screen.completed,
+            [
+                "⠋ Receiving changes (changes: 0 sent / 0 received)",
+                "Sharing changes (changes: 0 sent / 555 received)"
+            ]
+        );
+    }
+
     #[test]
     fn identical_status_still_observes_terminal_resize() {
         let mut renderer = ProgressRenderer::new(true);
