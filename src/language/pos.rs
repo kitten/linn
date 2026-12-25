@@ -145,23 +145,26 @@ impl Store {
             .collect())
     }
     async fn nominal_annotations(&self, text: &str) -> Result<Vec<NominalRelation>> {
-        self.select_relations(text, tokenizer()?.pipe(text).map(std::sync::Arc::new))
-            .await
+        Self::select_relations(
+            text,
+            tokenizer()?.pipe(text),
+            crate::diagnostics::enabled("LINN_POS_TRACE"),
+        )
     }
-    async fn select_relations<'t>(
-        &self,
+    fn select_relations<'t, S: std::borrow::Borrow<crate::nlp::Sentence<'t>>>(
         text: &'t str,
-        sentences: impl Iterator<Item = std::sync::Arc<crate::nlp::Sentence<'t>>>,
+        sentences: impl Iterator<Item = S>,
+        trace: bool,
     ) -> Result<Vec<NominalRelation>> {
         let mut out = Vec::new();
         for (sentence_id, sentence) in sentences.enumerate() {
-            let ts = sentence.tokens();
+            let ts = sentence.borrow().tokens();
             let surfaces: Vec<_> = ts.iter().map(|t| &text[t.span().byte().clone()]).collect();
             let sentence_start = ts.first().map(|t| t.span().byte().start).unwrap_or(0);
             let sentence_end = ts.last().map(|t| t.span().byte().end).unwrap_or(0);
             let mut inputs = surfaces.clone();
             inputs.push(&text[sentence_start..sentence_end]);
-            let mut streams = self.occurrence_tokens(&inputs).await?;
+            let mut streams = Self::occurrence_tokens(&inputs)?;
             let whole = streams.pop().unwrap();
             if streams.iter().flatten().ne(whole.iter()) {
                 continue;
@@ -228,7 +231,7 @@ impl Store {
                 {
                     continue;
                 }
-                if crate::diagnostics::enabled("LINN_POS_TRACE") {
+                if trace {
                     crate::diagnostics::emit(format!(
                         "{}",
                         serde_json::json!({"pos_relation": [surfaces[i],surfaces[i+1]], "bytes":[a.span().byte().start,b.span().byte().end],"tags":[at,bt],"reason":"adjacent possible modifier/nominal NP"})
@@ -281,8 +284,7 @@ mod actual_pos_tests {
             "éx. The local cache policy applies.",
             "猫. The local cache policy applies.",
             "The local cache policy applies. The local cache policy applies.",
-            "
- The local cache policy applies.　A cache key.",
+            "\n The local cache policy applies.\u{3000}A cache key.",
             "abc. The local cache policy applies.",
         ] {
             let cached: Vec<_> = t.pipe_cached(text, &mut cache).collect();
@@ -292,10 +294,7 @@ mod actual_pos_tests {
                     .map(|s| s.as_ref())
                     .eq(t.pipe(text).collect::<Vec<_>>().iter())
             );
-            let actual = store
-                .select_relations(text, cached.into_iter())
-                .await
-                .unwrap();
+            let actual = Store::select_relations(text, cached.into_iter(), false).unwrap();
             let expected = store.nominal_annotations(text).await.unwrap();
             assert_eq!(
                 serde_json::to_vec(&actual).unwrap(),
@@ -306,6 +305,26 @@ mod actual_pos_tests {
         let a = t.pipe_cached(text, &mut cache).next().unwrap();
         let b = t.pipe_cached(text, &mut cache).next().unwrap();
         assert!(std::sync::Arc::ptr_eq(&a, &b));
+    }
+
+    #[tokio::test]
+    async fn independent_units_match_serial_annotation_in_source_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::build(&dir.path().join("pos.db"), vec![])
+            .await
+            .unwrap();
+        let inputs: Vec<_> = (0..67).map(|i| format!(
+            "Document {i}. The local cache policy applies. Éclair invalidation uses CacheKey{i}.")).collect();
+        let jobs: Vec<_> = inputs.iter().map(String::as_str).collect();
+        let actual = Store::annotate_units(&jobs, 4).unwrap();
+        assert_eq!(actual.len(), jobs.len());
+        for (text, output) in jobs.into_iter().zip(actual) {
+            let expected = store.nominal_annotations(text).await.unwrap();
+            assert_eq!(
+                serde_json::to_vec(&output).unwrap(),
+                serde_json::to_vec(&expected).unwrap()
+            );
+        }
     }
 
     #[tokio::test]
@@ -421,6 +440,50 @@ impl Store {
         Ok(saved)
     }
 
+    // No store handle, database transaction or native tokenizer handle crosses
+    // threads. Each slice is sequential and joined in original input order.
+    fn annotate_units(units: &[&str], lanes: usize) -> Result<Vec<Vec<NominalRelation>>> {
+        if units.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tokenizer = tokenizer()?;
+        let trace = crate::diagnostics::enabled("LINN_POS_TRACE");
+        let run = |slice: &[&str]| -> Result<Vec<_>> {
+            let mut cache = crate::nlp::SentenceCache::default();
+            slice
+                .iter()
+                .map(|unit| {
+                    Self::select_relations(unit, tokenizer.pipe_cached(unit, &mut cache), trace)
+                })
+                .collect()
+        };
+        // Keep diagnostic emission on the request's task-local channel.
+        if lanes <= 1 || trace {
+            return run(units);
+        }
+        std::thread::scope(|scope| {
+            let mut slices = units.chunks(units.len().div_ceil(lanes));
+            let first = slices.next().unwrap();
+            let workers: Vec<_> = slices
+                .map(|slice| {
+                    let worker =
+                        std::thread::Builder::new().spawn_scoped(scope, move || run(slice));
+                    (slice, worker)
+                })
+                .collect();
+            let mut results = run(first)?;
+            for (slice, worker) in workers {
+                results.extend(match worker {
+                    Ok(handle) => handle
+                        .join()
+                        .unwrap_or_else(|e| std::panic::resume_unwind(e))?,
+                    Err(_) => run(slice)?,
+                });
+            }
+            Ok(results)
+        })
+    }
+
     pub(crate) async fn publish_pos_with(
         &mut self,
         mut saved: Option<std::collections::HashMap<usize, Vec<u8>>>,
@@ -432,9 +495,9 @@ impl Store {
         }
         let mut prepared = Vec::new();
         let mut reused = 0;
-        let mut sentences = crate::nlp::SentenceCache::default();
-        let mut unit_cache =
-            std::collections::HashMap::<&str, std::sync::Arc<Vec<NominalRelation>>>::new();
+        let mut unique = std::collections::HashMap::new();
+        let mut jobs = Vec::new();
+        let mut pending = Vec::new();
         let existing = self.db.prepare(
             "SELECT data FROM ordered_pos WHERE block=? AND record=? AND body_hash=? AND identity=?",
         ).await?;
@@ -488,10 +551,12 @@ impl Store {
                 }
             }
 
-            if crate::diagnostics::enabled("LINN_POS_TIMINGS") && prepared.len() % 1000 == 0 {
+            if crate::diagnostics::enabled("LINN_POS_TIMINGS")
+                && (prepared.len() + pending.len()).is_multiple_of(1000)
+            {
                 crate::diagnostics::emit(format!(
                     "POS annotation: {}/{} blocks",
-                    prepared.len(),
+                    prepared.len() + pending.len(),
                     self.rows.len()
                 ));
             }
@@ -507,18 +572,27 @@ impl Store {
                         "POS source base does not address original body bytes".into(),
                     ));
                 }
-                let relations = if let Some(cached) = unit_cache.get(unit) {
-                    cached.clone()
-                } else {
-                    let relations = std::sync::Arc::new(
-                        self.select_relations(unit, tokenizer()?.pipe_cached(unit, &mut sentences))
-                            .await?,
-                    );
-                    unit_cache.insert(unit, relations.clone());
-                    relations
-                };
-                annotations.push((row.start + base, row.start + base + unit.len(), relations));
+                let index = *unique.entry(unit).or_insert_with(|| {
+                    jobs.push(unit);
+                    jobs.len() - 1
+                });
+                annotations.push((row.start + base, row.start + base + unit.len(), index));
             }
+            pending.push((row, annotations));
+        }
+        drop(existing);
+        drop(unique);
+        let lanes = if jobs.len() >= 32 && jobs.iter().map(|u| u.len()).sum::<usize>() >= 32768 {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+        } else {
+            1
+        };
+        let relations = Self::annotate_units(&jobs, lanes)?;
+        for (row, units) in pending {
+            let annotations: Vec<_> = units
+                .into_iter()
+                .map(|(start, end, i)| (start, end, &relations[i]))
+                .collect();
             prepared.push((
                 row.id,
                 row.record.clone(),
@@ -526,9 +600,9 @@ impl Store {
                 serde_json::to_vec(&annotations)?,
             ));
         }
-        drop(sentences);
-        drop(unit_cache);
-        drop(existing);
+        drop(relations);
+        drop(jobs);
+        prepared.sort_unstable_by_key(|row| row.0);
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let generation = if incremental {

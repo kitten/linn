@@ -60,7 +60,7 @@ fn support(tokens: &[String], a: &[String], b: &[String]) -> f64 {
 }
 
 impl Store {
-    pub(crate) async fn occurrence_tokens(&self, texts: &[&str]) -> Result<Vec<Vec<String>>> {
+    pub(crate) fn occurrence_tokens(texts: &[&str]) -> Result<Vec<Vec<String>>> {
         texts
             .iter()
             .map(|text| crate::nlp::porter::exact_tokens(text).map_err(Into::into))
@@ -77,7 +77,7 @@ impl Store {
             .filter(|t| t.content())
             .map(|t| t.text.as_str())
             .collect();
-        let tokens = self.occurrence_tokens(&terms).await?;
+        let tokens = Self::occurrence_tokens(&terms)?;
         if !self.pos_pairs_possible(&tokens).await? {
             return Ok(Vec::new());
         }
@@ -169,14 +169,10 @@ mod tests {
 #[cfg(test)]
 mod tokenizer_tests {
     use super::*;
-    #[tokio::test]
-    async fn original_sql_token_offsets_and_field_isolation() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::build(&dir.path().join("units.db"), vec![])
-            .await
-            .unwrap();
+    #[test]
+    fn original_sql_token_offsets_and_field_isolation() {
         let text = "résumé foo_bar alpha-beta camelCase 你好 alpha, beta";
-        let tokens = store.occurrence_tokens(&[text]).await.unwrap();
+        let tokens = Store::occurrence_tokens(&[text]).unwrap();
         assert_eq!(
             tokens[0],
             vec![
@@ -189,12 +185,10 @@ mod tokenizer_tests {
                 "beta"
             ]
         );
-        let separate = store
-            .occurrence_tokens(&units(
-                "# alpha\nbeta\n\nalpha\n\nbeta\n```\nalpha beta\n```\n",
-            ))
-            .await
-            .unwrap();
+        let separate = Store::occurrence_tokens(&units(
+            "# alpha\nbeta\n\nalpha\n\nbeta\n```\nalpha beta\n```\n",
+        ))
+        .unwrap();
         assert!(
             separate
                 .iter()

@@ -678,7 +678,12 @@ transactionally after structural publication, guarded by the existing source
 version check. Within one publication, byte-identical source units may share
 their computed relative annotations. Validate each unit against its own original
 body and attach its own absolute base/end; retain every block and relation row.
-A bounded publication-local cache may also reuse the tagger output of
+Large publications may split independent unique units across at most four
+lanes including the writer. Keep each unit's complete rule and arithmetic
+order. Share only immutable inputs and the pinned model. Each lane owns
+its ephemeral tokenizers. Reassemble results and errors in source order
+and keep all store operations on the writer. Trace emission stays on the
+request thread. A bounded publication-local cache may also reuse the tagger output of
 byte-identical sentences at identical byte and character offsets. Split each
 unit independently and reapply token reconciliation, backtick and protected
 atom checks against that unit. Drop both caches before writing.
