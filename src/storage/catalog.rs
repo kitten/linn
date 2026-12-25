@@ -76,7 +76,7 @@ impl Store {
         Ok(Some(selected))
     }
     pub(super) async fn open_catalog(&mut self) -> Result<bool> {
-        let mut rows = self.db.query("SELECT c.value,s.value FROM projections c JOIN projections s ON s.key='structure' WHERE c.key='record-read-v1'", ()).await?;
+        let mut rows = self.db.query("SELECT c.value,s.value FROM projections c JOIN projections s ON s.key='structure' WHERE c.key='record-read-v1' AND typeof(c.value)='blob' AND typeof(s.value)='blob'", ()).await?;
         let Some(row) = rows.next().await? else {
             return Ok(false);
         };
@@ -113,7 +113,10 @@ impl Store {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let mut rows = tx
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         if rows
             .next()
@@ -286,7 +289,7 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                "SELECT value FROM projections WHERE key='fallback-read-v1'",
+                "SELECT value FROM projections WHERE key='fallback-read-v1' AND typeof(value)='blob'",
                 (),
             )
             .await?;
@@ -316,7 +319,10 @@ impl Store {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let mut rows = tx
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         if rows
             .next()

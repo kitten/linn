@@ -117,7 +117,10 @@ impl Store {
         // The resident handle may predate this snapshot. Bind both readers
         // to the audited generation without refreshing any resident caches.
         let mut rows = snapshot
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         let mut view = Self::empty(self.database.clone(), self.db.clone(), self.schema_version);
         view.structure_stamp = rows

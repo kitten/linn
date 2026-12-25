@@ -81,7 +81,7 @@ impl Store {
         super::migrations::check(&tx).await?;
         let result = async {
             // Pin the publication snapshot before reading selection metadata.
-            let mut rows = tx.query("SELECT value FROM projections WHERE key='structure'", ()).await?;
+            let mut rows = tx.query("SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'", ()).await?;
             if rows.next().await?.map(|r| r.get::<Vec<u8>>(0)).transpose()?.as_deref() != Some(self.structure_stamp.as_slice()) {
                 return Err(invalid("store changed; retry export"));
             }

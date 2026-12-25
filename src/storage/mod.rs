@@ -414,7 +414,7 @@ impl Store {
         // @ref LLP 0001#embedding-publication
         let mut identity = model
             .query(
-                "SELECT value FROM projections WHERE key='block-model-v1'",
+                "SELECT value FROM projections WHERE key='block-model-v1' AND typeof(value)='blob'",
                 (),
             )
             .await?;
@@ -512,7 +512,10 @@ impl Store {
         timing.mark("validity");
         let mut ready = st
             .db
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         if let Some(row) = ready.next().await? {
             st.structure_stamp = row.get(0)?;
@@ -728,7 +731,10 @@ impl Store {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let mut ready = tx
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         if ready
             .next()
@@ -1183,7 +1189,10 @@ impl Store {
         }
         drop(schema);
         let mut rows = snapshot
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         if rows
             .next()
@@ -1201,7 +1210,10 @@ impl Store {
     pub(crate) async fn publication_current(&mut self) -> Result<bool> {
         let (snapshot, version) = Self::source_snapshot(&self.db, false).await?;
         let mut rows = snapshot
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         let current = rows
             .next()
@@ -1261,7 +1273,7 @@ impl Store {
         let mut marker = self
             .db
             .query(
-                "SELECT value FROM projections WHERE key='record-totals-v1'",
+                "SELECT value FROM projections WHERE key='record-totals-v1' AND typeof(value)='blob'",
                 (),
             )
             .await?;
@@ -1533,7 +1545,7 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                "SELECT value FROM projections WHERE key='record-totals-v1'",
+                "SELECT value FROM projections WHERE key='record-totals-v1' AND typeof(value)='blob'",
                 (),
             )
             .await?;
@@ -1694,7 +1706,10 @@ impl Store {
     async fn prepare_basename_index(&self, additions: Option<&sync::Additions>) -> Result<()> {
         let mut rows = self
             .db
-            .query("SELECT value FROM projections WHERE key='basenames-v1'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='basenames-v1' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         if let Some(row) = rows.next().await?
             && row.get::<Vec<u8>>(0)? == self.structure_stamp

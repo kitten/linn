@@ -54,7 +54,10 @@ impl Store {
         let result = async {
             let mut rows = self
                 .db
-                .query("SELECT value FROM projections WHERE key='structure'", ())
+                .query(
+                    "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                    (),
+                )
                 .await?;
             let stamp: Vec<u8> = rows
                 .next()

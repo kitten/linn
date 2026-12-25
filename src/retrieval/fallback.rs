@@ -799,7 +799,10 @@ impl Store {
         self.begin_query(q, ctx);
         let mut ready = self
             .db
-            .query("SELECT value FROM projections WHERE key='structure'", ())
+            .query(
+                "SELECT value FROM projections WHERE key='structure' AND typeof(value)='blob'",
+                (),
+            )
             .await?;
         let stamp = ready
             .next()

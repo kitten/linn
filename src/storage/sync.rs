@@ -1707,10 +1707,70 @@ mod schema_tests {
                 r.apply(&item("b"), None).await.unwrap();
                 r.finish().await.unwrap();
                 store.integrity().await.unwrap();
-                assert_eq!(r.db.execute(&damage, [key]).await.unwrap(), 1);
                 let mut store = Store::open(&path).await.unwrap();
+                let query = "local cache";
+                let expected =
+                    serde_json::to_value(store.agent(query, &Default::default()).await.unwrap())
+                        .unwrap();
+                assert_eq!(store.db.execute(&damage, [key]).await.unwrap(), 1);
+                assert_eq!(
+                    serde_json::to_value(store.agent(query, &Default::default()).await.unwrap())
+                        .unwrap(),
+                    expected
+                );
                 store.forget("b").await.unwrap();
                 store.integrity().await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn non_blob_projection_recovery() {
+        for key in [
+            "fallback-read-v1",
+            "basenames-v1",
+            "block-model-v1",
+            "record-read-v1",
+            "record-totals-v1",
+            "structure",
+        ] {
+            for bad in ["'bad'", "123", "1.5"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("projection.db");
+                let r = Replica::open(&path).await.unwrap();
+                let original = item("a");
+                r.apply(&original, None).await.unwrap();
+                r.finish().await.unwrap();
+                let damage = format!("UPDATE projections SET value={bad} WHERE key=?");
+                assert_eq!(r.db.execute(&damage, [key]).await.unwrap(), 1);
+                if key == "record-totals-v1" {
+                    r.db.execute("DELETE FROM projections WHERE key='record-read-v1'", ())
+                        .await
+                        .unwrap();
+                }
+                if key == "block-model-v1" {
+                    assert!(
+                        Store::open(&path)
+                            .await
+                            .err()
+                            .unwrap()
+                            .to_string()
+                            .contains("index:rebuild")
+                    );
+                } else {
+                    Store::open(&path).await.unwrap().integrity().await.unwrap();
+                }
+                assert_eq!(r.db.execute(&damage, [key]).await.unwrap(), 1);
+                r.apply(&item("b"), None).await.unwrap();
+                r.finish().await.unwrap();
+                Store::open(&path).await.unwrap().integrity().await.unwrap();
+                assert_eq!(r.db.execute(&damage, [key]).await.unwrap(), 1);
+                r.rebuild().await.unwrap();
+                Store::open(&path).await.unwrap().integrity().await.unwrap();
+                assert_eq!(
+                    r.get("a", None).await.unwrap().unwrap().envelope,
+                    original.envelope
+                );
             }
         }
     }

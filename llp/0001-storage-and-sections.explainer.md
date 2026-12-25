@@ -609,8 +609,10 @@ A resident replica may reuse its own successful lexical publication while
 SQLite data_version and its connection change count still match. Advance the
 local count only across known staging inserts. Check the publication markers
 on every extension. Ordinary startup performs no additional scan.
-Treat non-BLOB POS lookup, replica base and coverage markers as absent
-when deciding whether derived work can be reused.
+Treat non-BLOB model, structure, catalog, total, basename, fallback, POS
+lookup and replica certificates as absent when deciding whether derived work
+can be reused. A populated store with an unverifiable model identity requires
+explicit rebuild or full replica reconstruction before serving queries.
 Version 24 separates local forget's annotation reuse marker from replica
 coverage. Every annotation mutation invalidates that marker.
 Version 25 retires older POS and replica certificates. Matching historical
