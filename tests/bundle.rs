@@ -580,7 +580,7 @@ async fn missing_catalog_rows_cannot_silently_shorten_a_backup() {
     for table in ["record_headers", "record_read_index"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("incomplete.db");
-        let mut store = Store::build(
+        let store = Store::build(
             &path,
             vec![
                 record(json!({"id":"a","body":"First original."})),
@@ -608,8 +608,64 @@ async fn missing_catalog_rows_cannot_silently_shorten_a_backup() {
         assert_eq!(ids(&bytes), ["b"]);
         bytes.clear();
         filter.ids.clear();
+        let mut store = Store::open(&path).await.unwrap();
         store.rebuild().await.unwrap();
         store.export_bundle(&filter, &mut bytes).await.unwrap();
         assert_eq!(ids(&bytes), ["a", "b"]);
     }
+}
+
+#[tokio::test]
+async fn full_backup_requires_publication_of_staged_deletions_and_originals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending.db");
+    let store = Store::build(
+        &path,
+        vec![record(json!({"id":"old","body":"Removed text."}))],
+    )
+    .await
+    .unwrap();
+    let source = dir.path().join("source.db");
+    Store::build(
+        &source,
+        vec![record(json!({"id":"new","body":"New text."}))],
+    )
+    .await
+    .unwrap();
+    let original = Replica::open(&source)
+        .await
+        .unwrap()
+        .get("new", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let erased = Item {
+        id: "old".into(),
+        envelope: None,
+        envelope_hash: None,
+        body_hash: None,
+    };
+    let replica = Replica::open(&path).await.unwrap();
+    let backup = Selection {
+        all_states: true,
+        ..selection()
+    };
+    let mut bytes = Vec::new();
+    for item in [original, erased] {
+        replica.apply(&item, None).await.unwrap();
+        let err = store.export_bundle(&backup, &mut bytes).await.unwrap_err();
+        assert!(err.to_string().contains("linn sync"), "{err}");
+        assert!(bytes.is_empty());
+    }
+    replica.finish().await.unwrap();
+    Store::open(&path)
+        .await
+        .unwrap()
+        .export_bundle(&backup, &mut bytes)
+        .await
+        .unwrap();
+    let frames = items(&bytes);
+    assert_eq!(ids(&bytes), ["old", "new"]);
+    assert!(frames[0]["envelope"].is_null());
+    assert!(!String::from_utf8(bytes).unwrap().contains("Removed text."));
 }

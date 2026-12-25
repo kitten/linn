@@ -89,6 +89,14 @@ impl Store {
             let mut pending = tx.query("SELECT 1 FROM sync_state WHERE key='pending'", ()).await?;
             if pending.next().await?.is_some() { return Err(invalid("index publication incomplete; run linn index:rebuild")); }
             drop(pending);
+            let metadata_filters = selection.scope.is_some() || selection.kind.is_some() || selection.since.is_some();
+            if selection.all_states && !metadata_filters && selection.ids.is_empty() {
+                // The searchable snapshot can still contain a staged deletion's body.
+                let mut staged = tx.query("SELECT 1 FROM sync_incoming LIMIT 1", ()).await?;
+                if staged.next().await?.is_some() {
+                    return Err(invalid("index publication incomplete; run linn index:rebuild or linn sync"));
+                }
+            }
             tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS export_ids(id TEXT PRIMARY KEY); DELETE FROM export_ids; CREATE TEMP TABLE IF NOT EXISTS export_selected(id TEXT PRIMARY KEY); DELETE FROM export_selected;").await?;
             for id in &selection.ids { tx.execute("INSERT OR IGNORE INTO export_ids VALUES(?)", [id.as_str()]).await?; }
             // An inner join must never make a damaged catalog look like a
@@ -140,7 +148,6 @@ impl Store {
             writer.write_all(&encoded(&Header { format: "linn-export".into(), version: 1 })?)?;
             let mut count = 0;
             let mut digest = Sha256::new();
-            let metadata_filters = selection.scope.is_some() || selection.kind.is_some() || selection.since.is_some();
             if selection.all_states && !metadata_filters {
                 let sql = if selection.ids.is_empty() { "SELECT id FROM tombstones ORDER BY id" } else { "SELECT id FROM tombstones WHERE id IN (SELECT id FROM export_ids) ORDER BY id" };
                 let mut rows = tx.query(sql, ()).await?;

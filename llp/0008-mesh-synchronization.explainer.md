@@ -2434,7 +2434,9 @@ hidden projection with no surviving witness requires `index:rebuild` first.
 Unresolved outbound references stay unresolved at the recipient.
 
 Only an unfiltered `--all-states` export includes all tombstones, making it the
-complete original-data backup. A filtered export cannot recover the scope, kind
+complete original-data backup. Refuse that backup while incoming changes
+await publication, even if the previous snapshot remains readable. Finish
+with `sync` or `index:rebuild` before retrying. A filtered export cannot recover the scope, kind
 or creation date of a deleted record; it never guesses or leaks unrelated IDs.
 Explicit tombstone IDs can be exported with `--all-states --id` when no scope,
 kind or since filter is supplied. Other exports omit tombstones. Export is a
