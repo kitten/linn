@@ -494,10 +494,13 @@ fn list_filters_paginates_and_validates_input() {
             .status
             .success()
     );
-    assert_eq!(
-        cli(&db, &["list", "--cursor", next], None).status.code(),
-        Some(2)
+    let stale = cli(&db, &["list", "--cursor", next], None);
+    assert_eq!(stale.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&stale.stderr)
+            .contains(&format!("linn --store '{}' list again", db.display()))
     );
+    cli(&db, &["daemon:stop"], None);
 }
 
 #[tokio::test]

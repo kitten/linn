@@ -1246,6 +1246,8 @@ mod help_context_tests {
                 message.replace("linn ", &format!("{cmd} ")) + suffix
             );
         }
+        let reset=super::recovery_text("store has left or has conflicting membership; explicitly reset identity before enrolling again".into(),"linn --store 'example'");
+        assert!(reset.contains("linn --store 'example' sync:reset-identity --help"));
         assert!(!super::derived_damage(
             "original record integrity: block coverage mismatch"
         ));
