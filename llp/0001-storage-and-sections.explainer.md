@@ -647,10 +647,12 @@ existing store preserves its current physical page size; it does not compact,
 rebuild or rewrite the file merely to change layout. Original bytes, vector bits,
 row identities, logical schemas and retrieval arithmetic remain unchanged.
 
-Connection teardown must close each native handle only once. The local
-libSQL wrapper is pinned with the narrowly scoped fix in vendor/libsql/PATCH.md:
-clear the handle after closing it so nested destructors cannot close freed memory.
-The SQLite engine and local-only feature set remain unchanged.
+The [vendored libSQL patches](../vendor/libsql/PATCH.md) cover connection
+teardown and local row reads. Clear each handle after closing it so nested
+destructors cannot close freed memory. Use SQLite's byte count for TEXT
+and fallible conversion for owned values and typed column reads, as required
+by [original bytes](#original-bytes). The SQLite engine and local-only
+feature set remain unchanged.
 
 Initialize connection settings with `execute_batch`, so every statement runs:
 `secure_delete=ON`, `foreign_keys=ON`, `busy_timeout=5000`,
