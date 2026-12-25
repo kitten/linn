@@ -222,37 +222,17 @@ where
 }
 
 #[cfg(feature = "core")]
-impl From<libsql_sys::Value> for Value {
-    fn from(value: libsql_sys::Value) -> Value {
-        match value.value_type().into() {
-            ValueType::Null => Value::Null,
-            ValueType::Integer => Value::Integer(value.int64()),
-            ValueType::Real => Value::Real(value.double()),
-            ValueType::Text => {
-                let v = value.text();
-                if v.is_null() {
-                    Value::Null
-                } else {
-                    // SQLite TEXT may contain embedded NULs. Read the UTF-8 byte
-                    // count after requesting text, while the value is still live.
-                    let v = unsafe { std::slice::from_raw_parts(v.cast::<u8>(), value.bytes() as usize) };
-                    let v = std::str::from_utf8(v).unwrap();
-                    Value::Text(v.to_owned())
-                }
-            }
-            ValueType::Blob => {
-                let (len, blob) = (value.bytes(), value.blob());
+impl TryFrom<libsql_sys::Value> for Value {
+    type Error = Error;
 
-                assert!(len >= 0, "unexpected negative bytes value from sqlite3");
-
-                let mut v = Vec::with_capacity(len as usize);
-                if !blob.is_null() {
-                    let slice: &[u8] =
-                        unsafe { std::slice::from_raw_parts(blob as *const u8, len as usize) };
-                    v.extend_from_slice(slice);
-                }
-                Value::Blob(v)
-            }
+    fn try_from(value: libsql_sys::Value) -> Result<Self> {
+        // SQLite permits arbitrary bytes cast to TEXT. Validate before
+        // constructing an owned String, without replacing any original bytes.
+        match ValueRef::from(value) {
+            ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+                .map(|text| Value::Text(text.to_owned()))
+                .map_err(|_| Error::InvalidColumnType),
+            other => Ok(other.into()),
         }
     }
 }

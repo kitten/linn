@@ -15,8 +15,9 @@ and store-location settings do not select alternative ingestion behavior.
 
 Require nonempty, NUL-free IDs for new records and deletion markers.
 Read existing SQLite TEXT with its UTF-8 byte length, including embedded
-NULs. Preserve original body and envelope bytes. A column type mismatch
-returns an error to the reader.
+NULs. Preserve original body and envelope bytes. Reject invalid UTF-8 in
+TEXT and mismatched column types with a read error. Never silently replace
+malformed bytes or panic while materializing a row.
 
 Original bodies and complete serialized envelopes are immutable. Rebuild inserts
 new records but does not delete and reserialize existing envelopes; their exact

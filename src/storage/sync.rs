@@ -1198,8 +1198,25 @@ mod schema_tests {
                 .unwrap();
         let row = rows.next().await.unwrap().unwrap();
         assert_eq!(row.get::<String>(0).unwrap(), "a\0b");
-        assert!(row.get::<String>(1).is_err());
-        assert!(row.get::<String>(2).is_err());
+        assert_eq!(
+            row.get_value(0).unwrap(),
+            libsql::Value::Text("a\0b".into())
+        );
+        assert_eq!(
+            row.get_value(1).unwrap(),
+            libsql::Value::Blob(b"a\0b".to_vec())
+        );
+        for result in [row.get::<String>(1), row.get::<String>(2)] {
+            assert!(matches!(result, Err(libsql::Error::InvalidColumnType)));
+        }
+        assert!(matches!(
+            row.get_value(2),
+            Err(libsql::Error::InvalidColumnType)
+        ));
+        assert!(matches!(
+            row.get_str(2),
+            Err(libsql::Error::InvalidColumnType)
+        ));
         drop(row);
         drop(rows);
         let record = serde_json::from_value(
