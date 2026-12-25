@@ -285,7 +285,9 @@ impl ProgressRenderer {
                 },
             ),
             crate::mesh::status::Progress::Checked(probe) => (
-                self.phase.unwrap_or(0).wrapping_add(1),
+                // Alternate between distinct phases for successive probes.
+                // The indexing sentinel must never suppress a checked peer.
+                if self.phase == Some(0) { 1 } else { 0 },
                 checked_peer_text(super::presentation::Style(self.human), probe),
             ),
         }
@@ -1756,6 +1758,29 @@ mod checked_progress_color_tests {
             names: Names::new(),
         }
     }
+    #[test]
+    fn checked_peers_never_consume_the_indexing_announcement() {
+        let mut renderer = ProgressRenderer::new(true);
+        let mut out = Vec::new();
+        let now = std::time::Instant::now();
+        renderer
+            .draw("starting", 0, now, Some(80), &mut out)
+            .unwrap();
+        renderer
+            .draw("checking", 1, now, Some(40), &mut out)
+            .unwrap();
+        out.clear();
+        for n in 0..520 {
+            let mut peer = probe();
+            peer.peer = format!("{n:064x}");
+            let (phase, line) =
+                renderer.format_progress(&crate::mesh::status::Progress::Checked(peer));
+            renderer.draw(&line, phase, now, None, &mut out).unwrap();
+        }
+        assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 520);
+        assert!(!renderer.indexing_logged);
+    }
+
     #[test]
     fn fallback_progress_remains_uncolored() {
         let text = checked_peer_text(super::super::presentation::Style(true), &probe());

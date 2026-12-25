@@ -172,7 +172,7 @@ before deduplication. On an observed width change, stop erasing and fall back to
 line output because reflow can move the old status across rows. Keep the human
 formatter after resize. In human line output show each phase transition once,
 without appending spinner frames or same-phase counter updates. Continue to show
-each checked peer. Announce indexing at most once in human line output,
+each checked peer independently of the indexing announcement. Announce indexing at most once in human line output,
 even when successive transfer batches alternate between receiving and indexing.
 
 Limit same-phase redraws to five per second; phase changes remain immediate.
