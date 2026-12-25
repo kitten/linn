@@ -28,6 +28,30 @@ fn cli(db: &std::path::Path, args: &[&str], body: Option<&str>) -> std::process:
     child.wait_with_output().unwrap()
 }
 #[test]
+fn unknown_reference_and_link_warnings_quote_controls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("references.db");
+    let id = "missing\x1b[31m\u{7f}\u{9b}";
+    let added = cli(
+        &db,
+        &["add", "-", "--unscoped"],
+        Some(&format!("See [missing](linn:{id}).")),
+    );
+    assert!(added.status.success(), "{added:?}");
+    let shown = cli(&db, &["show", id], None);
+    assert!(!shown.status.success());
+    for output in [added, shown] {
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(r#""missing\u001b[31m\u007f\u009b""#),
+            "{error:?}"
+        );
+        assert!(!error.contains(['\x1b', '\u{7f}', '\u{9b}']));
+    }
+    cli(&db, &["daemon:stop"], None);
+}
+
+#[test]
 fn version_flags_do_not_resolve_or_open_a_store() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("never-created.db");

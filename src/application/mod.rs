@@ -599,7 +599,10 @@ async fn execute_store(
                     .await
                     .is_err()
                 {
-                    warnings.push(format!("Unresolved link: linn:{}", &captures[1]));
+                    warnings.push(format!(
+                        "Unresolved link: linn:{}",
+                        crate::error::display_record_id(captures[1].to_owned())?
+                    ));
                 }
             }
             let record = Record {

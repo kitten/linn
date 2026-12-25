@@ -35,6 +35,13 @@ const VECTOR_BOUNDS: &str = "SELECT
     (SELECT o.id FROM block_order o CROSS JOIN vectors v ON v.id=o.physical ORDER BY o.id LIMIT 1),
     (SELECT o.id FROM block_order o CROSS JOIN vectors v ON v.id=o.physical ORDER BY o.id DESC LIMIT 1)";
 
+fn unknown_reference(reference: &str) -> Error {
+    match crate::error::display_record_id(reference.to_owned()) {
+        Ok(shown) => Error::Invalid(format!("unknown reference: {shown}")),
+        Err(error) => error,
+    }
+}
+
 struct StartupTiming {
     enabled: bool,
     last: Instant,
@@ -1412,7 +1419,7 @@ impl Store {
         } else {
             let prefix = reference.split(':').next().unwrap_or("");
             if prefix.len() < 8 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(Error::Invalid(format!("unknown reference: {reference}")));
+                return Err(unknown_reference(reference));
             }
             let mut rows = self
                 .db
@@ -3547,7 +3554,7 @@ impl Store {
         let parts: Vec<_> = reference.split(':').collect();
         let prefix = parts[0];
         if prefix.len() < 8 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Error::Invalid(format!("unknown reference: {reference}")));
+            return Err(unknown_reference(reference));
         }
         let candidates: Vec<_> = self
             .records
@@ -3583,7 +3590,7 @@ impl Store {
         });
         let r = candidates
             .first()
-            .ok_or_else(|| Error::Invalid(format!("unknown reference: {reference}")))?;
+            .ok_or_else(|| unknown_reference(reference))?;
         let span = if parts.len() == 4 && parts[1] == "v1" {
             let a = parts[2]
                 .parse::<usize>()

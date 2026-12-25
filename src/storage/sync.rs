@@ -1793,6 +1793,17 @@ mod schema_tests {
         };
         r.apply(&raw, None).await.unwrap();
         let mut store = Store::open(&path).await.unwrap();
+        check(store.resolve(id, None).unwrap_err());
+        check(store.resolve_loaded(id, None).await.unwrap_err());
+        let span = format!("deadbeef0000:0-1{id}");
+        for err in [
+            store.resolve(&span, None).unwrap_err(),
+            store.resolve_loaded(&span, None).await.unwrap_err(),
+        ] {
+            let text = err.to_string();
+            assert!(!text.chars().any(char::is_control));
+            assert!(text.contains("deadbeef0000:0-1id"));
+        }
         check(store.add(record.clone()).await.unwrap_err());
         r.finish().await.unwrap();
         let mut store = Store::open(&path).await.unwrap();

@@ -282,7 +282,8 @@ linn add -      [--label <text>] [--unscoped] [--parent <ref>] [--stale-after <t
     a JSON string containing a NUL. Ordinary references remain literal.
     Print record IDs containing control characters as quoted JSON strings
     in human and plain lists, write confirmations, lifecycle reasons and all
-    record diagnostics. JSON output retains the exact identifier as a string.
+    record diagnostics, including unresolved references and link warnings.
+    JSON output retains the exact identifier as a string.
 
 ### Write-time hygiene warnings
 
