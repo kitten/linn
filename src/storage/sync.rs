@@ -1606,6 +1606,81 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn warm_stem_recovery() {
+        for damage in [
+            "UPDATE stem_data SET block=x'ffffffffffff' WHERE id=10",
+            "DELETE FROM stem_data WHERE id=10",
+            "DELETE FROM stem_data",
+        ] {
+            for mode in ["add", "erase", "rebuild", "forget", "empty"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("warm.db");
+                let r = Replica::open(&path).await.unwrap();
+                if mode == "empty" {
+                    r.rebuild().await.unwrap();
+                } else {
+                    r.apply(&item("a"), None).await.unwrap();
+                    r.apply(&item("b"), None).await.unwrap();
+                    r.finish().await.unwrap();
+                }
+                let mut store = Store::open(&path).await.unwrap();
+                if mode == "forget" {
+                    store.integrity().await.unwrap();
+                    store.db.execute_batch(damage).await.unwrap();
+                    store.forget("b").await.unwrap();
+                } else {
+                    store.db.execute_batch(damage).await.unwrap();
+                    if mode == "rebuild" {
+                        r.rebuild().await.unwrap();
+                    } else {
+                        let change = if mode == "erase" {
+                            Item {
+                                id: "b".into(),
+                                envelope: None,
+                                envelope_hash: None,
+                                body_hash: None,
+                            }
+                        } else {
+                            item("c")
+                        };
+                        r.apply(&change, None).await.unwrap();
+                        if mode == "erase" {
+                            r.db.execute_batch("CREATE TEMP TRIGGER fail_erase BEFORE DELETE ON records BEGIN SELECT RAISE(ABORT,'rollback erasure'); END;").await.unwrap();
+                            assert!(
+                                r.finish()
+                                    .await
+                                    .unwrap_err()
+                                    .to_string()
+                                    .contains("rollback erasure")
+                            );
+                            r.db.execute_batch("DROP TRIGGER temp.fail_erase")
+                                .await
+                                .unwrap();
+                            let mut rows=r.db.query("SELECT 1 FROM records JOIN sync_incoming USING(id) WHERE id='b' AND NOT EXISTS(SELECT 1 FROM tombstones)",()).await.unwrap();
+                            assert!(rows.next().await.unwrap().is_some());
+                        }
+                        r.finish().await.unwrap();
+                    }
+                }
+                store.integrity().await.unwrap();
+                let mut rows =
+                    r.db.query("SELECT count(*) FROM stem WHERE stem MATCH 'original'", ())
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                    match mode {
+                        "add" => 3,
+                        "rebuild" => 2,
+                        _ => 1,
+                    },
+                    "{mode}: {damage}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn cold_rebuild_recovers_unreadable_fts_structure_records() {
         for table in ["fts", "stem"] {
             let dir = tempfile::tempdir().unwrap();

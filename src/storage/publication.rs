@@ -176,14 +176,19 @@ async fn reconnect_lexical(db: &Connection) -> Result<()> {
                 return Err(error.into());
             }
         }
-        db.execute_batch(&format!(
-            "CREATE VIRTUAL TABLE temp.linn_fts_reset USING fts5(text);
+        reset_fts_structure(db, table).await?;
+    }
+    Ok(())
+}
+
+async fn reset_fts_structure(db: &Connection, table: &str) -> Result<()> {
+    db.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE temp.linn_fts_reset USING fts5(text);
             INSERT OR REPLACE INTO main.{table}_data(id,block)
                 SELECT id,block FROM temp.linn_fts_reset_data WHERE id=10;
             DROP TABLE temp.linn_fts_reset;"
-        ))
-        .await?;
-    }
+    ))
+    .await?;
     Ok(())
 }
 
@@ -198,8 +203,9 @@ pub(super) async fn clear_lexical(db: &Connection) -> Result<()> {
         Err(libsql::Error::SqliteFailure(code, _))
             if code & 255 == libsql::ffi::SQLITE_CORRUPT && !db.is_autocommit() =>
         {
-            // Invalid FTS5 totals can prevent deletion itself. Restore them
-            // from internal content only on this recovery path.
+            // A resident virtual table can skip xConnect and encounter
+            // broken structure or totals only when deleting its first row.
+            reset_fts_structure(db, "stem").await?;
             db.execute("INSERT INTO stem(stem) VALUES('rebuild')", ())
                 .await?;
             db.execute("DELETE FROM stem", ()).await?;
