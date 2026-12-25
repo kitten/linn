@@ -3478,6 +3478,13 @@ impl Store {
             .await?;
         let reuse_pos = rows.next().await?.is_some();
         drop(rows);
+        if reuse_pos {
+            // A live writer can outlast a posting repair or invalidation.
+            // Restore the lookup before erasure retires the old generation.
+            self.prepare_pos_pair_lookup().await?;
+        } else {
+            tx.execute("DELETE FROM pos_pair_lookup", ()).await?;
+        }
         publication::erase_record(&tx, rid).await?;
         tx.execute("INSERT OR REPLACE INTO sync_state VALUES('pending',1)", ())
             .await?;

@@ -27,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0022-publication-guards.sql"),
     include_str!("0023-defensive-fts.sql"),
     include_str!("0024-forget-pos.sql"),
+    include_str!("0025-pos-proof.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -113,19 +114,6 @@ async fn apply_steps(db: &Connection, steps: &[&str]) -> Result<()> {
                 )
                 .await?;
             }
-            // Version 22 deliberately discards the combined replica marker.
-            // Capture its POS proof before that step, only when the same
-            // transaction also installs version 24's invalidation triggers.
-            if index + 1 == 22 && steps.len() >= 24 {
-                tx.execute(
-                    "INSERT OR REPLACE INTO projections
-                    SELECT 'forget-pos-v1',b.value FROM projections b JOIN projections p
-                    ON p.key='pos-pair-lookup-v1' AND p.value=b.value
-                    WHERE b.key='replica-base-v1'",
-                    (),
-                )
-                .await?;
-            }
             tx.execute_batch(sql).await?;
             tx.execute_batch(&format!("PRAGMA user_version={}", index + 1))
                 .await?;
@@ -172,7 +160,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upgrade_preserves_only_intact_pos_evidence_for_forget() {
+    async fn upgrade_retires_unverified_pos_evidence_for_forget() {
         use crate::storage::Store;
         for damaged in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -188,7 +176,7 @@ mod tests {
             apply(&db).await.unwrap();
             let mut rows=db.query("SELECT EXISTS(SELECT 1 FROM projections WHERE key='forget-pos-v1' AND value=x'01'),EXISTS(SELECT 1 FROM projections WHERE key='replica-base-v1')",()).await.unwrap();
             let row = rows.next().await.unwrap().unwrap();
-            assert_eq!(row.get::<i64>(0).unwrap(), i64::from(!damaged));
+            assert_eq!(row.get::<i64>(0).unwrap(), 0);
             assert_eq!(row.get::<i64>(1).unwrap(), 0);
             drop(row);
             drop(rows);
@@ -219,6 +207,28 @@ mod tests {
             store.forget("drop").await.unwrap();
             store.integrity().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn forget_repairs_missing_pairs_without_retagging_verified_annotations() {
+        use crate::storage::Store;
+        let dir = tempfile::tempdir().unwrap();
+        let records=["keep","drop"].map(|id|serde_json::from_value(serde_json::json!({"id":id,"body":"Local cache handles banana cake and HoneyCake88."})).unwrap());
+        let mut store = Store::build(&dir.path().join("pairs.db"), records.into())
+            .await
+            .unwrap();
+        assert!(
+            store
+                .db
+                .execute("DELETE FROM pos_pair_lookup", ())
+                .await
+                .unwrap()
+                > 0
+        );
+        assert!(store.integrity().await.is_err());
+        store.db.execute_batch("CREATE TEMP TRIGGER guard_pos BEFORE INSERT ON pos_relations WHEN new.record='keep' BEGIN SELECT RAISE(ABORT,'retagged'); END;").await.unwrap();
+        store.forget("drop").await.unwrap();
+        store.integrity().await.unwrap();
     }
 
     #[tokio::test]

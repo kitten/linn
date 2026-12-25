@@ -594,10 +594,12 @@ a lexical publication, check exact row coverage and stem source text against
 sections once under the writer lock. Missing or changed rows require full
 reconstruction. Ordinary startup performs no additional scan.
 Version 24 separates local forget's annotation reuse marker from replica
-coverage. When crossing version 22 in the same migration transaction, retain
-only matching replica and POS identities for local forget. Every annotation
-mutation invalidates that marker. A rebuilt pair lookup alone cannot authorize
-reuse. If an older store lacks the original evidence, recompute once.
+coverage. Every annotation mutation invalidates that marker.
+Version 25 retires older POS and replica certificates. Matching historical
+identities could cover incomplete evidence. Recompute annotations once on
+the next publication. Pair posting changes invalidate the lookup separately.
+Repair missing postings from verified annotations before local forget.
+A rebuilt pair lookup alone cannot authorize annotation reuse.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 
