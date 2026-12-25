@@ -593,7 +593,11 @@ defensive SQLite connections reject schemas containing them. Before retaining
 a lexical publication, check exact postings and column sizes against sections
 with FTS5 rank-1 integrity checking, and compare stem source text to sections.
 Check at most once under the writer lock, even across duplicate staging pages.
-Missing or changed rows require full reconstruction. Propagate storage errors. Ordinary startup performs no additional scan.
+Missing or changed rows require full reconstruction. Propagate storage errors.
+A resident replica may reuse its own successful lexical publication while
+SQLite data_version and its connection change count still match. Advance the
+local count only across known staging inserts. Check the publication markers
+on every extension. Ordinary startup performs no additional scan.
 Version 24 separates local forget's annotation reuse marker from replica
 coverage. Every annotation mutation invalidates that marker.
 Version 25 retires older POS and replica certificates. Matching historical

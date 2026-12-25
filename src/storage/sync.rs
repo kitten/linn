@@ -135,7 +135,11 @@ impl Additions {
     pub(super) fn first(&self) -> &str {
         self.ids.first().expect("nonempty additions")
     }
+    #[cfg(test)]
     async fn compatible(db: &Connection) -> Result<bool> {
+        Self::check_base(db, false).await
+    }
+    async fn check_base(db: &Connection, lexical_verified: bool) -> Result<bool> {
         let mut rows = db
             .query(
                 "SELECT s.value,c.value,d.value FROM projections s
@@ -167,7 +171,13 @@ impl Additions {
         }
         drop(row);
         drop(rows);
-        if certificate != catalog || !super::integrity::lexical_coverage(db).await? {
+        if certificate != catalog {
+            return Ok(false);
+        }
+        if lexical_verified {
+            return Ok(true);
+        }
+        if !super::integrity::lexical_coverage(db).await? {
             return Ok(false);
         }
         // FTS5 compares content, positions and per-column token counts.
@@ -252,6 +262,9 @@ fn receipt_bytes(row: &libsql::Row, index: i32) -> Result<[u8; 16]> {
 }
 
 pub struct Replica {
+    // Only this connection's successful publications can establish a proof.
+    // data_version observes other connections, total_changes our own writes.
+    lexical_proof: std::sync::Mutex<Option<(i64, u64)>>,
     _database: libsql::Database,
     pub(super) db: Connection,
     pub(super) path: PathBuf,
@@ -291,6 +304,7 @@ impl Replica {
             Store::open(path).await?;
         }
         Ok(Self {
+            lexical_proof: Default::default(),
             _database: database,
             db,
             read_barrier: None,
@@ -710,12 +724,25 @@ impl Replica {
                 };
             }
         }
+        let before = tx.total_changes();
         tx.execute(
             "INSERT OR REPLACE INTO sync_incoming VALUES(?,?)",
             params![item.id.as_str(), serde_json::to_vec(item)?],
         )
         .await?;
+        // Staging writes inventory metadata only. Never advance over an
+        // intervening local write. Rolled-back staging cannot change FTS.
+        let mut proof = self.lexical_proof.lock().unwrap();
+        if let Some((_, changes)) = proof.as_mut()
+            && *changes == before
+        {
+            *changes = tx.total_changes();
+        }
         Ok(true)
+    }
+    async fn lexical_version(&self) -> Result<(i64, u64)> {
+        let mut rows = self.db.query("PRAGMA data_version", ()).await?;
+        Ok((rows.next().await?.unwrap().get(0)?, self.db.total_changes()))
     }
     pub async fn finish(&self) -> Result<()> {
         self.publish(false).await
@@ -764,8 +791,12 @@ impl Replica {
             if items.is_empty() {
                 break;
             }
-            if std::mem::take(&mut check_base) && Additions::compatible(&tx).await? {
-                additions = Some(Additions::default());
+            if std::mem::take(&mut check_base) {
+                let version = self.lexical_version().await?;
+                let verified = *self.lexical_proof.lock().unwrap() == Some(version);
+                if Additions::check_base(&tx, verified).await? {
+                    additions = Some(Additions::default());
+                }
             }
             for item in items {
                 let applied = self.apply_published(&item, None).await?;
@@ -818,7 +849,17 @@ impl Replica {
         } else {
             None
         };
+        // Sample the external version under the writer lock. FTS may flush
+        // buffered segments during commit, so read our change count afterwards.
+        let version = if force || changed || pending {
+            Some(self.lexical_version().await?.0)
+        } else {
+            None
+        };
         tx.commit().await?;
+        if let Some(version) = version {
+            *self.lexical_proof.lock().unwrap() = Some((version, self.db.total_changes()));
+        }
         if let Some(barrier) = &self.read_barrier {
             barrier.clear_reader();
         }
@@ -1413,6 +1454,27 @@ mod schema_tests {
         replica.apply(&item("b"), None).await.unwrap();
         replica.finish().await.unwrap();
         assert_eq!(read().await, before);
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lexical_proof_covers_staging_but_not_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proof.db");
+        let r = Replica::open(&path).await.unwrap();
+        r.apply(&item("a"), None).await.unwrap();
+        r.finish().await.unwrap();
+        r.apply_group(&[item("b"), item("c")], None).await.unwrap();
+        let before = r.lexical_version().await.unwrap();
+        assert_eq!(*r.lexical_proof.lock().unwrap(), Some(before));
+        let other = Replica::open(&path).await.unwrap();
+        other
+            .db
+            .execute("UPDATE fts_docsize SET sz=x'000100' WHERE id=1", ())
+            .await
+            .unwrap();
+        assert_ne!(before, r.lexical_version().await.unwrap());
+        r.finish().await.unwrap();
         Store::open(&path).await.unwrap().integrity().await.unwrap();
     }
 
