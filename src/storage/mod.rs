@@ -2050,40 +2050,66 @@ impl Store {
         if !self.navigation_hard_words_exist(q).await? {
             return Ok(());
         }
-        let mut rows = self.db.query(
-            "WITH words AS (
+        let words = serde_json::to_string(&q.words)?;
+        // With one required word every matching member ties. Retain the
+        // lowest canonical block per tree without building a ranking window.
+        let mut rows = if q.words.len() == 1
+            && q.need <= 1
+            && q.hard_words.iter().all(|w| q.words.contains(w))
+        {
+            self.db
+                .query(
+                    "WITH winners AS (
+                SELECT t.kind,t.tree,min(o.id) AS block
+                FROM nav_lexemes n JOIN nav_block_words w ON w.word=n.id
+                JOIN block_order o ON o.physical=w.block
+                JOIN nav_tree_rows t ON t.block=w.block
+                WHERE n.norm IN (SELECT value FROM json_each(?1))
+                GROUP BY t.kind,t.tree
+            )
+            SELECT w.kind,t.id,n.record,?1,w.block,?1
+            FROM winners w JOIN nav_trees n ON n.kind=w.kind AND n.id=w.tree
+            JOIN tree_order t ON t.kind=w.kind AND t.physical=w.tree
+            JOIN record_read_index r ON r.record=n.record
+            WHERE (r.eligible&2)!=0 AND (r.expires='' OR r.expires>?2) ORDER BY w.kind,t.id",
+                    params![words, self.query_clock.as_str()],
+                )
+                .await?
+        } else {
+            // A block contributes the same distinct hits to each ancestor.
+            // Count once before joining direct and deep memberships.
+            self.db.query(
+            "WITH words AS MATERIALIZED (
                 SELECT n.norm,w.block FROM nav_lexemes n
                 JOIN nav_block_words w ON w.word=n.id
                 WHERE n.norm IN (SELECT value FROM json_each(?1))
                    OR n.norm IN (SELECT value FROM json_each(?2))
-            ), matches AS (
-                SELECT t.kind,t.tree,w.block,w.norm FROM words w
-                JOIN nav_tree_rows t ON t.block=w.block
             ), tree_words AS (
-                SELECT DISTINCT kind,tree,norm FROM matches
+                SELECT DISTINCT t.kind,t.tree,w.norm FROM words w
+                JOIN nav_tree_rows t ON t.block=w.block
             ), qualified AS (
                 SELECT kind,tree,json_group_array(norm) words FROM tree_words
                 GROUP BY kind,tree
                 HAVING count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?1)))>=?3
                    AND count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?2)))=?4
             ), block_counts AS (
-                SELECT kind,tree,block,count(DISTINCT norm) hits,
-                       json_group_array(DISTINCT norm) words FROM matches
-                WHERE norm IN (SELECT value FROM json_each(?1))
-                GROUP BY kind,tree,block
+                SELECT block,count(DISTINCT norm) hits,json_group_array(DISTINCT norm) words
+                FROM words WHERE norm IN (SELECT value FROM json_each(?1)) GROUP BY block
             ), winners AS (
-                SELECT b.kind,b.tree,q.words,o.id AS block,b.words block_words,
-                       row_number() OVER (PARTITION BY b.kind,b.tree ORDER BY b.hits DESC,o.id) choice
-                FROM block_counts b JOIN qualified q ON q.kind=b.kind AND q.tree=b.tree
-                JOIN block_order o ON o.physical=b.block
+                SELECT t.kind,t.tree,o.id AS block,b.words block_words,
+                       row_number() OVER (PARTITION BY t.kind,t.tree ORDER BY b.hits DESC,o.id) choice
+                FROM block_counts b JOIN block_order o ON o.physical=b.block
+                JOIN nav_tree_rows t ON t.block=b.block
             )
-            SELECT w.kind,t.id,n.record,w.words,w.block,w.block_words
-            FROM winners w JOIN nav_trees n ON n.kind=w.kind AND n.id=w.tree
+            SELECT w.kind,t.id,n.record,q.words,w.block,w.block_words
+            FROM winners w JOIN qualified q ON q.kind=w.kind AND q.tree=w.tree
+            JOIN nav_trees n ON n.kind=w.kind AND n.id=w.tree
             JOIN tree_order t ON t.kind=w.kind AND t.physical=w.tree
             JOIN record_read_index r ON r.record=n.record
             WHERE choice=1 AND (r.eligible&2)!=0 AND (r.expires='' OR r.expires>?5) ORDER BY w.kind,t.id",
-            params![serde_json::to_string(&q.words)?,serde_json::to_string(&q.hard_words)?,q.need.max(1) as i64,q.hard_words.iter().collect::<HashSet<_>>().len() as i64,self.query_clock.as_str()],
-        ).await?;
+            params![words,serde_json::to_string(&q.hard_words)?,q.need.max(1) as i64,q.hard_words.iter().collect::<HashSet<_>>().len() as i64,self.query_clock.as_str()],
+        ).await?
+        };
         let mut selected = Vec::new();
         while let Some(row) = rows.next().await? {
             selected.push((
@@ -4709,6 +4735,9 @@ mod selective_read_tests {
             "alpha beta gamma",
             "alpha",
             "gamma beta",
+            "alpha ALPHA",
+            "foo-bar",
+            "alpha foo-bar",
             "missing",
             "\"alpha beta\"",
             "foo-bar FOO-BAR alpha beta",
@@ -4716,8 +4745,8 @@ mod selective_read_tests {
         ] {
             let q = query::Query::parse(text).unwrap();
             lazy.load_search_navigation(&q).await.unwrap();
-            for (expected, actual) in [(&full.direct, &lazy.direct), (&full.deep, &lazy.deep)] {
-                let expected: BTreeMap<_, _> = expected
+            for (originals, actual) in [(&full.direct, &lazy.direct), (&full.deep, &lazy.deep)] {
+                let expected: BTreeMap<_, _> = originals
                     .iter()
                     .filter(|(_, tree)| {
                         full.hint_eligible(&tree.record)
@@ -4743,6 +4772,15 @@ mod selective_read_tests {
                         .iter()
                         .map(|(&id, t)| {
                             assert_eq!(t.rows.len(), 1);
+                            let original = &originals[&id];
+                            let expected_words: HashSet<_> = q
+                                .words
+                                .iter()
+                                .chain(&q.hard_words)
+                                .filter(|word| original.words.contains(*word))
+                                .cloned()
+                                .collect();
+                            assert_eq!(t.words, expected_words);
                             (id, t.rows[0])
                         })
                         .collect::<BTreeMap<_, _>>(),

@@ -813,7 +813,9 @@ only id and the authoritative body slice.
 Surface reads return each queried word's DF once and its ordered block ids. They
 do not hydrate all matching blocks: attach queried surface membership when a block
 header is subsequently read. Unfiltered navigation selects tree coverage and member
-winners in SQL; hydrate those winners rather than every matching member. These
+winners in SQL. Count distinct hits once per block across memberships.
+When one normalized word suffices and covers every hard constraint, all
+matching blocks tie and the least canonical block wins. Hydrate only winners. These
 query-local trees are discarded before a different query's navigation. Filter-aware
 navigation retains ascending record ordinals and explicit kind/tree/block order. Forward, reverse and same-path neighbor reads
 are batched; exclusions retain the existing direction-specific rules. Before CLI
