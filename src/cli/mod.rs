@@ -589,11 +589,6 @@ pub async fn run() -> Result<i32> {
         }
         Err(e) => {
             progress.finish();
-            if let Error::Application(error) = &e {
-                for line in &error.diagnostics {
-                    eprintln!("{line}");
-                }
-            }
             return Err(e);
         }
     };
@@ -608,9 +603,7 @@ pub async fn run() -> Result<i32> {
         outln!("{context}");
     }
     reply.warnings.append(&mut hygiene_warnings);
-    for warning in reply.warnings {
-        eprintln!("{}", presentation::current().err.warning(&warning));
-    }
+    print_warnings(reply.warnings);
     if let Some(mut output) = reply.output {
         bundle::write_output(&mut output, output_path)?;
     }
@@ -622,7 +615,7 @@ pub async fn run() -> Result<i32> {
         })
     );
     if joined && first_sync.is_none() && !args.json && mesh::offer_sync()? {
-        render(reply.value, false, closing)?;
+        mesh::paired(true)?;
         let reply = progress
             .execute(
                 &path,
@@ -630,16 +623,24 @@ pub async fn run() -> Result<i32> {
                 Caller {
                     scope: None,
                     writer: None,
-                    diagnostics: Default::default(),
+                    diagnostics: crate::diagnostics::Diagnostics::from_environment(),
                 },
                 None,
             )
-            .await?;
+            .await;
         progress.finish();
+        let reply = reply?;
+        print_warnings(reply.warnings);
         return render(reply.value, false, closing);
     }
     render(reply.value, args.json, closing)
 }
+fn print_warnings(warnings: Vec<String>) {
+    for warning in warnings {
+        eprintln!("{}", presentation::current().err.warning(&warning));
+    }
+}
+
 fn render(value: crate::application::Value, json_output: bool, closing: bool) -> Result<i32> {
     use crate::application::Value;
     let style = presentation::current().out;
@@ -908,12 +909,6 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
             let incomplete = !output.successful();
             mesh::render(output, json_output)?;
             if incomplete {
-                if json_output {
-                    eprintln!(
-                        "Sync incomplete; accepted partial progress is durable. Inspect the JSON report for peer failures and retry with {} sync.",
-                        presentation::command()
-                    );
-                }
                 return Ok(2);
             }
         }
@@ -1077,6 +1072,11 @@ fn recovery_message(error: &Error) -> String {
 
 /// Print a command failure using the same stderr policy as help and progress.
 pub fn report_error(error: &crate::error::Error) {
+    if let Error::Application(error) = error {
+        for line in &error.diagnostics {
+            eprintln!("{line}");
+        }
+    }
     eprintln!(
         "{} {}",
         presentation::current().err.error("linn:"),

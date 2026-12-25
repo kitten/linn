@@ -1013,16 +1013,51 @@ fn local_peer_heading(
     }
 }
 
-pub(super) fn render(output: Output, json: bool) -> Result<()> {
-    if let Output::Changed {
-        initial_sync_error: Some(error),
-        ..
-    } = &output
-    {
-        eprintln!(
+fn mesh_diagnostic(output: &Output, json: bool) -> Option<String> {
+    match output {
+        Output::Changed {
+            initial_sync_error: Some(error),
+            ..
+        } => Some(format!(
             "Joined the mesh; initial sync failed: {error}. Retry with {} sync.",
             super::presentation::command()
+        )),
+        Output::Status(_) if json && !output.successful() => {
+            Some("Connection check failed. Use compatible Linn versions on both peers.".into())
+        }
+        Output::Synced(_)
+        | Output::Changed {
+            initial_sync: Some(_),
+            ..
+        } if json && !output.successful() => Some(guidance(
+            "Sync incomplete; accepted partial progress is durable. Inspect the JSON report for peer failures and retry with linn sync.",
+        )),
+        _ => None,
+    }
+}
+
+pub(super) fn paired(starting: bool) -> Result<()> {
+    let style = super::presentation::current().out;
+    outln!(
+        "{}",
+        style.success(if style.0 {
+            "Pairing complete"
+        } else {
+            "This store joined the mesh."
+        })
+    );
+    if !starting {
+        outln!(
+            "{}",
+            guidance("Run linn sync to exchange records and deletions.")
         );
+    }
+    Ok(())
+}
+
+pub(super) fn render(output: Output, json: bool) -> Result<()> {
+    if let Some(message) = mesh_diagnostic(&output, json) {
+        eprintln!("{message}");
     }
     if json {
         outln!("{}", serde_json::to_string(&output)?);
@@ -1207,12 +1242,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
         } => {
             use crate::mesh::pairing::Change;
             match operation {
-                Change::Paired => {
-                    outln!("{}", style.success(if style.0 { "Pairing complete" } else { "This store joined the mesh." }));
-                    if initial_sync.is_none() && initial_sync_error.is_none() {
-                        outln!("{}",guidance("Run linn sync to exchange records and deletions."));
-                    }
-                }
+                Change::Paired => paired(initial_sync.is_some() || initial_sync_error.is_some())?,
                 Change::Revoked => outln!("{}", style.success(if style.0 { "Peer removed. Offline peers will learn this when they reconnect." } else { "Peer revoked from the mesh. Offline peers learn the revocation when they reconnect." })),
                 Change::Left => {
                     outln!(
@@ -1465,6 +1495,50 @@ mod tests {
                 assert!(!text.contains("))"));
             }
         }
+    }
+
+    #[test]
+    fn json_errors_describe_only_the_operation_that_failed() {
+        use crate::mesh::{
+            failure::Kind,
+            pairing::{Change, Status},
+            status::Reachability,
+        };
+        let mut status:Status=serde_json::from_value(serde_json::json!({"enabled":true,"pending_leave":false,"conflict":false,"members":[],"revoked":[]})).unwrap();
+        status.reachability = Some(
+            [(
+                "peer".into(),
+                Reachability::Failed {
+                    kind: Kind::Version,
+                    message: "upgrade".into(),
+                },
+            )]
+            .into(),
+        );
+        let check = Output::Status(status.clone());
+        assert!(!check.successful());
+        let text = mesh_diagnostic(&check, true).unwrap();
+        assert!(text.contains("Connection check") && !text.contains("Sync incomplete"));
+        let paired = Output::Changed {
+            operation: Change::Paired,
+            status,
+            initial_sync: None,
+            initial_sync_error: Some(Box::new(crate::error::ApplicationError::new(
+                Error::Invalid("timeout".into()),
+                true,
+            ))),
+        };
+        assert!(!paired.successful());
+        let text = mesh_diagnostic(&paired, true).unwrap();
+        assert!(text.contains("initial sync failed: timeout") && !text.contains("JSON report"));
+        assert_eq!(mesh_diagnostic(&paired, false).unwrap(), text);
+        let failed = Output::Synced(Report::default());
+        assert!(
+            mesh_diagnostic(&failed, true)
+                .unwrap()
+                .contains("Sync incomplete")
+        );
+        assert!(mesh_diagnostic(&failed, false).is_none());
     }
 
     #[test]
