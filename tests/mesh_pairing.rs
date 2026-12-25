@@ -936,6 +936,8 @@ fn no_op_sync_has_one_completion_and_outline_failure_is_json() {
     assert_eq!(output.status.code(), Some(1));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["status"], "not_current");
+    assert_eq!(value["entries"], serde_json::json!([]));
+    assert_eq!(value["cards"], serde_json::json!([]));
     let output = fixture.run(&["daemon:status"], None);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("Store:"));

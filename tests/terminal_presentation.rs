@@ -241,6 +241,30 @@ fn agent_pty_keeps_search_navigation_and_show_instructions_plain() {
         .as_str()
         .expect("fixture has another section page");
     let fetch = first["cards"][0]["fetch"].as_str().unwrap();
+    for args in [&["search", "needle routing"][..], &["show:outline", &id]] {
+        let output = terminal(command(&db, args), true);
+        let shown = String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert!(
+            !shown
+                .lines()
+                .any(|line| !line.is_empty() && line.trim().is_empty()),
+            "{shown}"
+        );
+        if args[0] == "search" {
+            assert!(shown.contains("\n\n\x1b[2mmore:"), "{shown}");
+        }
+    }
+    let hint = terminal(
+        command(&db, &["search", "\"needle routing missingunique879\""]),
+        true,
+    );
+    let hint = String::from_utf8(hint.stdout).unwrap();
+    assert!(
+        hint.contains("\x1b[35m[h1]") && hint.contains("\x1b[2mmatched:"),
+        "{hint}"
+    );
     let cases = [
         vec!["search", "needle routing"],
         vec!["search", "\"needle routing missingunique879\""],
@@ -318,6 +342,7 @@ fn show_separates_notices_without_rewriting_original_text() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("memory.db");
     for body in [
+        "é".repeat(1501),
         "é".repeat(1506),
         format!("{}\ntail", "x".repeat(1499)),
         "already terminated\n\n".into(),
@@ -347,8 +372,13 @@ fn show_separates_notices_without_rewriting_original_text() {
         let mut expected = format!("Boundary\n{displayed}");
         if body.chars().count() > 1500 {
             expected.push_str(&format!(
-                "… ({} more characters; --all to print the rest)\n",
-                body.chars().count() - 1500
+                "… ({} more character{}; --all to print the rest)\n",
+                body.chars().count() - 1500,
+                if body.chars().count() == 1501 {
+                    ""
+                } else {
+                    "s"
+                }
             ));
         }
         assert_eq!(shown.stdout, expected.as_bytes());
@@ -563,12 +593,28 @@ async fn imported_metadata_and_later_relationships_are_visible_in_text() {
     let mut page = json_page(&["search", "magenta"]);
     assert_eq!(page["cards"][0]["label"], "");
     assert!(plain(&["search", "magenta"]).contains("(untitled)"));
+    assert!(list.contains("  author: unknown"));
+    let paged = terminal(command(&db, &["list", "--limit", "1"]), true);
+    assert!(
+        String::from_utf8(paged.stdout)
+            .unwrap()
+            .replace("\r\n", "\n")
+            .contains("\n\n\x1b[2mNext:")
+    );
     let mut seen = false;
     while let Some(cursor) = page["cursor"].as_str() {
         let more = ["search:more", cursor];
         let next = json_page(&more);
         let text = plain(&more);
         for card in next["cards"].as_array().unwrap() {
+            if !card["labels"].as_array().unwrap().is_empty() && !seen {
+                let shown = terminal(command(&db, &more), true);
+                assert!(
+                    String::from_utf8(shown.stdout)
+                        .unwrap()
+                        .contains("Related via:")
+                );
+            }
             for edge in card["labels"].as_array().unwrap() {
                 assert!(text.contains(edge.as_str().unwrap()), "{text}");
                 seen = true;

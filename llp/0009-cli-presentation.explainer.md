@@ -117,6 +117,13 @@ named reference inside another pair of parentheses. Plain output and JSON retain
 full identity fields. Name discovery and caching are automatic; help and status
 do not present refreshing names as a user task.
 
+Separate pagination footers from results with a blank line on terminals.
+Use the same accent for result and pointer numbers, dim near-miss terms,
+and put long relationship lists on separate indented lines under “Related via”.
+Plain lists align the author with the other two-space-separated lowercase
+fields (`author: unknown` for missing attribution). Human lists retain
+` · Author: Unknown`. Truncation notices use singular for one character.
+
 Text results use `(untitled)` for blank labels. Lists distinguish missing
 kinds from notes and retain unfamiliar kind names. Later cards include the
 supplied relationship labels and quote control characters in referenced IDs.

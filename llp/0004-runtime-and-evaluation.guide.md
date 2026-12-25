@@ -70,7 +70,7 @@ already present. Sync-status help distinguishes local inspection from optional
 peer reachability checks. Write-command help describes display labels, UTC expiry
 timestamps and close reasons/replacement references without changing validation.
 A non-current outline returns exit 1 with contextual text or
-`{"status":"not_current","entries":[]}` under `--json`.
+`{"status":"not_current","entries":[],"cards":[]}` under `--json`.
 
 ## Terminal presentation
 
@@ -245,7 +245,12 @@ Prints the outline (Outline) of the record a reference names: numbered entries `
 heading path, first line and fetch id. At most 20 entries cover the document start
 and top two heading levels. A record that is not current prints
 `Outline unavailable: the record is not current.` and exits 1; `--json` returns
-`{"status":"not_current","entries":[]}`.
+`{"status":"not_current","entries":[],"cards":[]}`.
+
+Read `cards` for both current and non-current outlines. The latter retain
+the legacy empty `entries` field. A card's `section` is internal metadata
+kept for compatibility. Use `fetch` to open the original. Omit empty
+excerpt lines from text outlines.
 
 ### Writing: `add`, `add:close`, `add:forget`
 

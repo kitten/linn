@@ -715,6 +715,9 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                 );
             } else {
                 print_call(&page, call)?;
+                if !call.cards.is_empty() {
+                    style.gap()?;
+                }
                 if let Some(token) = page.cursor {
                     outln!(
                         "{}",
@@ -753,11 +756,16 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                     outln!();
                 }
                 if s.truncated {
+                    let remaining = s.characters - 1500;
                     outln!(
                         "{}",
                         style.quiet(&format!(
-                            "… ({} more characters; --all to print the rest)",
-                            s.characters - 1500
+                            "… ({remaining} more {}; --all to print the rest)",
+                            if remaining == 1 {
+                                "character"
+                            } else {
+                                "characters"
+                            }
                         ))
                     );
                 }
@@ -766,7 +774,10 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
         }
         Value::OutlineNotCurrent => {
             if json_output {
-                outln!("{}", json!({"status":"not_current","entries":[]}));
+                outln!(
+                    "{}",
+                    json!({"status":"not_current","entries":[],"cards":[]})
+                );
             } else {
                 outln!("Outline unavailable: the record is not current.");
             }
@@ -786,10 +797,15 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                         &c.heading
                     };
                     outln!(
-                        "{} {}\n    {}\n    {}",
+                        "{} {}",
                         style.accent(&format!("[o{}]", i + 1)),
-                        style.title(heading),
-                        style.excerpt(&c.text),
+                        style.title(heading)
+                    );
+                    if !c.text.trim().is_empty() {
+                        outln!("    {}", style.excerpt(&c.text));
+                    }
+                    outln!(
+                        "    {}",
                         style.quiet(&format!("fetch {}", c.fetch.as_deref().unwrap()))
                     );
                 }
@@ -808,7 +824,8 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                     } else {
                         &r.created
                     };
-                    let author = list_author_suffix(r.writer.as_deref(), local_writer.as_deref());
+                    let author =
+                        list_author_suffix(style.0, r.writer.as_deref(), local_writer.as_deref());
                     let id = display_record_id(r.record)?;
                     let kind = match r.kind.as_str() {
                         "doc" if style.0 => "Document".to_owned(),
@@ -848,6 +865,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                     outln!("No matching records.");
                 }
                 if let Some(next) = next {
+                    style.gap()?;
                     outln!(
                         "{}",
                         style.quiet(&format!(
@@ -965,14 +983,18 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
     };
     Ok(0)
 }
-fn list_author_suffix(writer: Option<&str>, local: Option<&str>) -> String {
+fn list_author_suffix(human: bool, writer: Option<&str>, local: Option<&str>) -> String {
     if writer.is_some() && writer == local {
         return String::new();
     }
-    format!(
-        " · Author: {}",
-        writer.unwrap_or("Unknown").replace(['\n', '\r', '\t'], " ")
-    )
+    let author = writer
+        .unwrap_or(if human { "Unknown" } else { "unknown" })
+        .replace(['\n', '\r', '\t'], " ");
+    if human {
+        format!(" · Author: {author}")
+    } else {
+        format!("  author: {author}")
+    }
 }
 
 fn display_label(label: &str) -> &str {
@@ -980,6 +1002,13 @@ fn display_label(label: &str) -> &str {
         "(untitled)"
     } else {
         label
+    }
+}
+
+fn relationship(label: &str) -> Result<String> {
+    match label.split_once(':') {
+        Some((edge, id)) => Ok(format!("{edge}:{}", display_record_id(id.to_owned())?)),
+        None => display_record_id(label.to_owned()),
     }
 }
 
@@ -1017,14 +1046,17 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()>
             style.title(&title)
         );
         if !c.labels.is_empty() {
-            let mut edges = Vec::with_capacity(c.labels.len());
-            for label in &c.labels {
-                edges.push(match label.split_once(':') {
-                    Some((edge, id)) => format!("{edge}:{}", display_record_id(id.to_owned())?),
-                    None => display_record_id(label.clone())?,
-                });
-            }
-            outln!("    {}", style.quiet(&edges.join(", ")));
+            let edges = c
+                .labels
+                .iter()
+                .map(|s| relationship(s))
+                .collect::<Result<Vec<_>>>()?;
+            let text = if style.0 {
+                format!("Related via: {}", edges.join("\n                 "))
+            } else {
+                edges.join(", ")
+            };
+            outln!("    {}", style.quiet(&text));
         }
         outln!(
             "    {}\n    {}",
@@ -1055,8 +1087,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()>
                 }
                 let r = &store.records[&p.record];
                 let title = format!(
-                    "[{prefix}{}] {}{}{}",
-                    i + 1,
+                    "{}{}{}",
                     display_label(&p.label),
                     if r.kind == "doc" { " (doc)" } else { "" },
                     if p.heading.is_empty() {
@@ -1079,9 +1110,10 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()>
                     String::new()
                 };
                 outln!(
-                    "{}\n    {}{}\n    {}",
+                    "{} {}\n    {}{}\n    {}",
+                    style.accent(&format!("[{prefix}{}]", i + 1)),
                     style.title(&title),
-                    matches,
+                    style.quiet(&matches),
                     style.excerpt(&centered(&p.excerpt, &[])),
                     style.quiet(&format!(
                         "fetch {}",
@@ -1177,16 +1209,19 @@ mod help_context_tests {
     #[test]
     fn list_authors_are_inline_and_only_current_git_writer_is_omitted() {
         assert_eq!(
-            super::list_author_suffix(Some("me@example.com"), Some("me@example.com")),
+            super::list_author_suffix(true, Some("me@example.com"), Some("me@example.com")),
             ""
         );
         assert_eq!(
-            super::list_author_suffix(Some("you@example.com"), Some("me@example.com")),
+            super::list_author_suffix(true, Some("you@example.com"), Some("me@example.com")),
             " · Author: you@example.com"
         );
-        assert_eq!(super::list_author_suffix(None, None), " · Author: Unknown");
         assert_eq!(
-            super::list_author_suffix(Some("name\n@example.com"), None),
+            super::list_author_suffix(true, None, None),
+            " · Author: Unknown"
+        );
+        assert_eq!(
+            super::list_author_suffix(true, Some("name\n@example.com"), None),
             " · Author: name @example.com"
         );
     }
@@ -1214,6 +1249,17 @@ mod help_context_tests {
         assert!(!super::derived_damage(
             "original record integrity: block coverage mismatch"
         ));
+    }
+
+    #[test]
+    fn relationship_ids_quote_controls_and_preserve_colons() {
+        let shown = super::relationship("linked-from:id:with\n\x1b\u{9b}").unwrap();
+        assert!(!shown.chars().any(char::is_control));
+        let id = shown.strip_prefix("linked-from:").unwrap();
+        assert_eq!(
+            serde_json::from_str::<String>(id).unwrap(),
+            "id:with\n\x1b\u{9b}"
+        );
     }
 
     #[test]
