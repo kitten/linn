@@ -100,7 +100,10 @@ impl Store {
         self.structure_lazy = true;
         Ok(true)
     }
-    pub(super) async fn publish_catalog(&mut self) -> Result<()> {
+    pub(super) async fn publish_catalog(
+        &mut self,
+        additions: Option<&sync::Additions>,
+    ) -> Result<()> {
         self.materialize_records().await?;
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
@@ -120,7 +123,19 @@ impl Store {
             ));
         }
         drop(rows);
-        tx.execute_batch("DELETE FROM record_read_index; DELETE FROM record_expiry_totals;")
+        tx.execute("DELETE FROM record_expiry_totals", ()).await?;
+        if let Some(delta) = additions {
+            tx.execute(
+                "DELETE FROM record_read_index WHERE record>=?",
+                [delta.first()],
+            )
+            .await?;
+        } else {
+            tx.execute("DELETE FROM record_read_index", ()).await?;
+        }
+        // A child or close may change eligibility even before the first shifted ordinal.
+        let update = tx
+            .prepare("UPDATE record_read_index SET eligible=?1 WHERE record=?2 AND eligible!=?1")
             .await?;
         let insert = tx
             .prepare("INSERT INTO record_read_index VALUES(?,?,?,?)")
@@ -130,15 +145,16 @@ impl Store {
         for (ordinal, (id, record)) in self.records.iter().enumerate() {
             let eligible = self.validity.eligible(record, "");
             let expires = record.stale_after.as_deref().unwrap_or("");
-            insert
-                .execute(params![
-                    id.as_str(),
-                    ordinal as i64,
-                    i64::from(eligible) | (i64::from(eligible && record.body_nonblank()) << 1),
-                    expires
-                ])
-                .await?;
-            insert.reset();
+            let flags = i64::from(eligible) | (i64::from(eligible && record.body_nonblank()) << 1);
+            if additions.is_some_and(|delta| id.as_str() < delta.first()) {
+                update.execute(params![flags, id.as_str()]).await?;
+                update.reset();
+            } else {
+                insert
+                    .execute(params![id.as_str(), ordinal as i64, flags, expires])
+                    .await?;
+                insert.reset();
+            }
             if eligible {
                 let totals = expiry.entry(expires.into()).or_default();
                 totals.0 += self.lookups[id].count;

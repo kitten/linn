@@ -553,18 +553,18 @@ impl Store {
         } else {
             st.navigation_timed(&mut timing);
             snapshot.rollback().await?;
-            st.persist_structure().await?;
+            st.persist_structure(None).await?;
             st.publish_pos().await?;
             timing.mark("structural-projection-write");
         }
-        st.prepare_record_headers().await?;
+        st.prepare_record_headers(None).await?;
         st.prepare_fallback_artifacts().await?;
         timing.mark("fallback-artifacts-verify-or-build");
         st.prepare_record_totals().await?;
-        st.prepare_basename_index().await?;
+        st.prepare_basename_index(None).await?;
         st.prepare_pos_pair_lookup().await?;
         timing.mark("pos-pair-lookup-verify-or-build");
-        st.publish_catalog().await?;
+        st.publish_catalog(None).await?;
         Ok(st)
     }
     // @ref LLP 0008#replication-and-publication
@@ -961,11 +961,45 @@ impl Store {
         self.vector_matrix = Some(cache.clone());
         Ok(cache)
     }
-    async fn persist_structure(&mut self) -> Result<()> {
+    async fn persist_structure(&mut self, additions: Option<&sync::Additions>) -> Result<()> {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_surface; DELETE FROM nav_sections; DELETE FROM nav_blocks; DELETE FROM nav_tree_rows; DELETE FROM nav_trees; DELETE FROM nav_links; DELETE FROM nav_lexemes; DELETE FROM record_index_totals; DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;").await?;
-        let mut lexemes = HashMap::<&str, i64>::new();
+        // Lexeme IDs are local join keys. Surface order and document
+        // frequencies are corpus-dependent and are always republished.
+        let mut previous = Vec::new();
+        if let Some(delta) = additions {
+            let block = self
+                .rows
+                .values()
+                .take_while(|b| b.record.as_str() < delta.first())
+                .count() as i64;
+            let section = self
+                .indexes
+                .sections
+                .values()
+                .take_while(|(rid, _)| rid.as_str() < delta.first())
+                .count() as i64;
+            tx.execute("DELETE FROM nav_block_words WHERE block>?", [block])
+                .await?;
+            tx.execute("DELETE FROM nav_blocks WHERE id>?", [block])
+                .await?;
+            tx.execute("DELETE FROM nav_section_words WHERE section>=?", [section])
+                .await?;
+            tx.execute("DELETE FROM nav_sections WHERE id>=?", [section])
+                .await?;
+            let mut rows = tx
+                .query("SELECT id,surface FROM nav_lexemes ORDER BY id", ())
+                .await?;
+            while let Some(row) = rows.next().await? {
+                previous.push((row.get::<i64>(0)?, row.get::<String>(1)?));
+            }
+        } else {
+            tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_sections; DELETE FROM nav_blocks; DELETE FROM nav_lexemes;").await?;
+        }
+        tx.execute_batch("DELETE FROM nav_surface; DELETE FROM nav_tree_rows; DELETE FROM nav_trees; DELETE FROM nav_links; DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;").await?;
+        let mut lexemes: HashMap<&str, i64> =
+            previous.iter().map(|(id, s)| (s.as_str(), *id)).collect();
+        let existing = previous.len() as i64;
         for word in &self.word_order {
             let id = lexemes.len() as i64;
             lexemes.entry(word).or_insert(id);
@@ -980,6 +1014,9 @@ impl Store {
         }
         let insert = tx.prepare("INSERT INTO nav_lexemes VALUES(?,?,?)").await?;
         for (&word, &id) in &lexemes {
+            if id < existing {
+                continue;
+            }
             insert.execute(params![id, word, query::norm(word)]).await?;
             insert.reset();
         }
@@ -1001,6 +1038,9 @@ impl Store {
             .prepare("INSERT INTO nav_block_words VALUES(?,?)")
             .await?;
         for b in self.rows.values() {
+            if additions.is_some_and(|delta| b.record.as_str() < delta.first()) {
+                continue;
+            }
             block
                 .execute(params![
                     b.id as i64,
@@ -1026,6 +1066,9 @@ impl Store {
             .prepare("INSERT INTO nav_section_words VALUES(?,?,?)")
             .await?;
         for (&id, (rid, ordinal)) in &self.indexes.sections {
+            if additions.is_some_and(|delta| rid.as_str() < delta.first()) {
+                continue;
+            }
             let tokens = &self.lookups[rid].sections[ordinal];
             section
                 .execute(params![
@@ -1069,7 +1112,7 @@ impl Store {
             }
         }
         let stamp = structure_stamp();
-        self.write_record_totals(&tx, &stamp).await?;
+        self.write_record_totals(&tx, &stamp, additions).await?;
         tx.execute(
             "INSERT OR REPLACE INTO projections VALUES('structure',?)",
             [stamp.clone()],
@@ -1077,8 +1120,8 @@ impl Store {
         .await?;
         tx.commit().await?;
         self.structure_stamp = stamp;
-        self.prepare_basename_index().await?;
-        self.prepare_record_headers().await?;
+        self.prepare_basename_index(additions).await?;
+        self.prepare_record_headers(additions).await?;
         Ok(())
     }
     // @ref LLP 0007#store-publication-and-synchronization
@@ -1247,7 +1290,7 @@ impl Store {
         }
         Ok(())
     }
-    async fn prepare_record_headers(&mut self) -> Result<()> {
+    async fn prepare_record_headers(&mut self, additions: Option<&sync::Additions>) -> Result<()> {
         let mut rows = self
             .db
             .query(
@@ -1263,11 +1306,16 @@ impl Store {
             .await?;
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        tx.execute("DELETE FROM record_headers", ()).await?;
+        if additions.is_none() {
+            tx.execute("DELETE FROM record_headers", ()).await?;
+        }
         let statement = tx
             .prepare("INSERT INTO record_headers VALUES(?,?,?,?,?)")
             .await?;
         for record in self.records.values() {
+            if additions.is_some_and(|delta| !delta.ids.contains(&record.id)) {
+                continue;
+            }
             let mut header = record.clone();
             header.body.clear();
             statement
@@ -1398,12 +1446,22 @@ impl Store {
     pub fn block_count(&self) -> usize {
         self.block_count
     }
-    async fn write_record_totals(&self, db: &Connection, stamp: &[u8]) -> Result<()> {
-        db.execute("DELETE FROM record_index_totals", ()).await?;
+    async fn write_record_totals(
+        &self,
+        db: &Connection,
+        stamp: &[u8],
+        additions: Option<&sync::Additions>,
+    ) -> Result<()> {
+        if additions.is_none() {
+            db.execute("DELETE FROM record_index_totals", ()).await?;
+        }
         let statement = db
             .prepare("INSERT INTO record_index_totals VALUES(?,?,?)")
             .await?;
         for (rid, lookup) in &self.lookups {
+            if additions.is_some_and(|delta| !delta.ids.contains(rid)) {
+                continue;
+            }
             statement
                 .execute(params![
                     rid.as_str(),
@@ -1436,7 +1494,8 @@ impl Store {
         drop(rows);
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        self.write_record_totals(&tx, &self.structure_stamp).await?;
+        self.write_record_totals(&tx, &self.structure_stamp, None)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1581,7 +1640,7 @@ impl Store {
         }
         self.load_block_headers(ids).await
     }
-    async fn prepare_basename_index(&self) -> Result<()> {
+    async fn prepare_basename_index(&self, additions: Option<&sync::Additions>) -> Result<()> {
         let mut rows = self
             .db
             .query("SELECT value FROM projections WHERE key='basenames-v1'", ())
@@ -1594,11 +1653,16 @@ impl Store {
         drop(rows);
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        tx.execute("DELETE FROM record_basenames", ()).await?;
+        if additions.is_none() {
+            tx.execute("DELETE FROM record_basenames", ()).await?;
+        }
         let statement = tx
             .prepare("INSERT INTO record_basenames VALUES(?,?)")
             .await?;
         for record in self.records.values() {
+            if additions.is_some_and(|delta| !delta.ids.contains(&record.id)) {
+                continue;
+            }
             if let Some(path) = &record.source_path {
                 let name = path.rsplit('/').next().unwrap_or("").to_lowercase();
                 if !name.is_empty() {
@@ -2526,10 +2590,10 @@ impl Store {
         self.beam_cache = None;
         self.statistics().await?;
         self.navigation();
-        self.persist_structure().await?;
+        self.persist_structure(additions).await?;
         self.prepare_fallback_artifacts().await?;
         self.publish_pos_with(Some(annotations), stable).await?;
-        self.publish_catalog().await?;
+        self.publish_catalog(additions).await?;
         self.complete_publication().await
     }
     async fn statistics(&mut self) -> Result<()> {
@@ -3322,10 +3386,10 @@ impl Store {
         self.statistics().await?;
         let links = self.links.clone();
         self.navigation();
-        self.persist_structure().await?;
+        self.persist_structure(None).await?;
         self.prepare_fallback_artifacts().await?;
         self.publish_pos().await?;
-        self.publish_catalog().await?;
+        self.publish_catalog(None).await?;
         self.links = links;
         self.complete_publication().await
     }

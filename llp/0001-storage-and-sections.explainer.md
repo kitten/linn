@@ -909,6 +909,10 @@ inserted record in place. For shifted IDs reuse only the same record, span
 and exact block text, then publish in canonical order. Optimize secure-delete
 segments before commit. Gaps, erasure, legacy recovery, incompatible markers
 and explicit rebuild take the full block construction path.
+On pure additions retain existing headers, basenames, per-record totals,
+lexeme join keys and unshifted block and section postings. Recompute surface
+order and counts, lifecycle eligibility (including earlier targets), expiry
+totals, trees, links and global fallback projections against the new corpus.
 Fallback and section-mean publications independently check the same model identity
 and the structural generation. Changing the model therefore requires a rebuild,
 not a startup corpus scan or an implicit lifecycle reprojection.

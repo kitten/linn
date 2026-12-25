@@ -755,6 +755,8 @@ mod schema_tests {
                 "SELECT metadata FROM fallback_artifacts ORDER BY kind",
                 "SELECT data FROM fallback_vectors ORDER BY kind,part",
                 "SELECT data FROM nav_sections ORDER BY id",
+                "SELECT CAST(json_array(record,ordinal,eligible,expires) AS BLOB) FROM record_read_index ORDER BY ordinal",
+                "SELECT CAST(json_array(expires,blocks,length) AS BLOB) FROM record_expiry_totals ORDER BY expires",
             ] {
                 let mut rows = store.db.query(sql, ()).await.unwrap();
                 while let Some(row) = rows.next().await.unwrap() {
@@ -783,7 +785,13 @@ mod schema_tests {
                         "CREATE TEMP TRIGGER stable_section BEFORE DELETE ON main.sections
                      WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable section'); END;
                      CREATE TEMP TRIGGER stable_pos BEFORE DELETE ON main.pos_relations
-                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable pos'); END;",
+                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable pos'); END;
+                     CREATE TEMP TRIGGER stable_headers BEFORE DELETE ON main.record_headers
+                     BEGIN SELECT RAISE(ABORT,'stable header'); END;
+                     CREATE TEMP TRIGGER stable_nav BEFORE DELETE ON main.nav_blocks
+                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
+                     CREATE TEMP TRIGGER stable_catalog BEFORE DELETE ON main.record_read_index
+                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable catalog'); END;",
                     )
                     .await
                     .unwrap();
@@ -795,6 +803,12 @@ mod schema_tests {
                     envelope_hash: None,
                     body_hash: None,
                 }
+            } else if id == "z" {
+                let mut child = item(id);
+                let envelope = serde_json::json!({"id":id,"body":"Original bytes.","parent":"b","stale_after":"2099-01-01","source_path":"guide/child.md"}).to_string();
+                child.envelope_hash = Some(hash(envelope.as_bytes()));
+                child.envelope = Some(envelope);
+                child
             } else {
                 item(id)
             };
@@ -803,7 +817,7 @@ mod schema_tests {
             replica
                 .db
                 .execute_batch(
-                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos;",
+                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog;",
                 )
                 .await
                 .unwrap();
