@@ -813,14 +813,31 @@ fn report_diagnostics(
     Ok(())
 }
 
+fn reachability_text(peer: &str, state: &crate::mesh::status::Reachability) -> String {
+    use crate::mesh::{failure::Kind, status::Reachability};
+    match state {
+        Reachability::Failed {
+            kind: Kind::Version,
+            message,
+        } if message == &format!("update linn on peer {peer}, then retry") => {
+            "update Linn on this peer, then retry".into()
+        }
+        Reachability::Failed { message, .. } if message.trim().is_empty() => {
+            "connection check failed".into()
+        }
+        _ => state.to_string(),
+    }
+}
+
 fn human_reachability(
+    peer: &str,
     style: super::presentation::Style,
     state: Option<&crate::mesh::status::Reachability>,
 ) -> String {
     use crate::mesh::{failure::Kind, status::Reachability};
     let text = sentence_case(
         &state
-            .map(ToString::to_string)
+            .map(|state| reachability_text(peer, state))
             .unwrap_or_else(|| "unknown (not checked)".into()),
     );
     match state {
@@ -986,7 +1003,7 @@ fn checked_peer_text(
     let line = named_peer_text(
         style,
         &probe.peer,
-        &probe.result.to_string(),
+        &reachability_text(&probe.peer, &probe.result),
         false,
         &probe.names,
         false,
@@ -1198,10 +1215,10 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 for member in status.members {
                     let state = status.reachability.as_ref().and_then(|r| r.get(&member));
                     let reachability = if style.0 {
-                        human_reachability(style, state)
+                        human_reachability(&member, style, state)
                     } else {
                         state
-                            .map(ToString::to_string)
+                            .map(|state| reachability_text(&member, state))
                             .unwrap_or_else(|| "unknown (not checked)".into())
                     };
                     outln!(
@@ -1616,11 +1633,11 @@ mod tests {
         use super::super::presentation::Style;
         use crate::mesh::{failure::Kind, status::Reachability};
         assert_eq!(
-            human_reachability(Style(true), Some(&Reachability::Reachable)),
+            human_reachability("peer", Style(true), Some(&Reachability::Reachable)),
             "\x1b[32mReachable (membership authenticated)\x1b[0m"
         );
         assert_eq!(
-            human_reachability(Style(true), None),
+            human_reachability("peer", Style(true), None),
             "\x1b[33mUnknown (not checked)\x1b[0m"
         );
         let failure = Reachability::Failed {
@@ -1628,11 +1645,11 @@ mod tests {
             message: "not authorized".into(),
         };
         assert_eq!(
-            human_reachability(Style(true), Some(&failure)),
+            human_reachability("peer", Style(true), Some(&failure)),
             "\x1b[31mNot authorized\x1b[0m"
         );
         assert_eq!(
-            human_reachability(Style(false), Some(&failure)),
+            human_reachability("peer", Style(false), Some(&failure)),
             "Not authorized"
         );
         let failure = crate::mesh::jobs::Failure {
@@ -1735,6 +1752,9 @@ mod tests {
             ..Default::default()
         };
         assert!(summary(&report).contains("no enrolled peers"));
+        report.cohort.push("local".into());
+        assert!(!human_summary(&report).contains("sync:pair"));
+        assert!(!summary(&report).contains("sync:pair"));
         report.cohort = vec!["local".into(), "offline".into()];
         report.collected = vec!["local".into()];
         report.complete = false;
@@ -2048,6 +2068,20 @@ mod checked_progress_color_tests {
             names: Names::new(),
         }
     }
+    #[test]
+    fn version_probe_does_not_repeat_the_peer_id() {
+        let mut probe = probe();
+        probe.result = Reachability::Failed {
+            kind: crate::mesh::failure::Kind::Version,
+            message: format!("update linn on peer {}, then retry", probe.peer),
+        };
+        for color in [true, false] {
+            let text = checked_peer_text(super::super::presentation::Style(color), &probe);
+            assert_eq!(text.matches(&probe.peer).count(), 1);
+            assert!(text.contains("Linn on this peer"));
+        }
+    }
+
     #[test]
     fn checked_peers_never_consume_the_indexing_announcement() {
         let mut renderer = ProgressRenderer::new(true);
