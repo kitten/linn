@@ -1222,6 +1222,13 @@ pages and propagate storage failures without treating them as an empty page.
 Read Needs hashes from the transactionally maintained current-item inventory
 index; do not parse staged envelopes to make these scheduling decisions.
 
+Within a receiving run, reserve missing ID and hash pairs together for the
+duration of a page transfer. Distinct hashes and tombstones remain independent.
+On overlap wait without holding partial reservations or a store transaction.
+If another page retired since the Needs snapshot, recheck the missing prefix
+once under the reservation. Release on completion, failure or cancellation.
+Only durable staging and publication determine which items may be skipped.
+
 Prefetch at most one next inventory page while processing the current page's
 Needs/Get/Apply work. Track expected response kinds in FIFO order so an
 inventory reply cannot be mistaken for an Item; metadata prefetch has its own

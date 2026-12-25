@@ -53,6 +53,7 @@ struct Entry {
     coordinated: Option<Arc<coordinated::Node>>,
     terminal_only: bool,
     data_round: u8,
+    downloads: Arc<pipeline::Downloads>,
     transfers: usize,
 }
 impl Drop for Entry {
@@ -914,6 +915,7 @@ impl Peer {
                 coordinated: None,
                 terminal_only: false,
                 data_round: 0,
+                downloads: Arc::default(),
                 transfers: 0,
             },
         );

@@ -17,6 +17,52 @@ const WINDOW: u64 = 128 * 1024 * 1024;
 // Include raw/decoded originals, validation's JSON tree and bounded task metadata.
 const DECODE_FACTOR: u64 = 128;
 
+// One page per active pull. Acquire all keys together so overlapping pages
+// cannot wait on one another while holding a subset of the requested keys.
+type Download = (String, Option<String>);
+#[derive(Default)]
+pub(super) struct Downloads {
+    active: Mutex<BTreeSet<Download>>,
+    released: tokio::sync::watch::Sender<()>,
+}
+struct Claims<'a> {
+    downloads: &'a Downloads,
+    keys: Vec<Download>,
+}
+impl Downloads {
+    async fn claim(&self, entries: &[InventoryEntry]) -> Claims<'_> {
+        let keys: Vec<_> = entries
+            .iter()
+            .map(|e| (e.entry.id.clone(), e.entry.hash.clone()))
+            .collect();
+        let mut released = self.released.subscribe();
+        loop {
+            {
+                let mut active = self.active.lock().unwrap();
+                if keys.iter().all(|key| !active.contains(key)) {
+                    active.extend(keys.iter().cloned());
+                    return Claims {
+                        downloads: self,
+                        keys,
+                    };
+                }
+            }
+            released.changed().await.expect("sender held by downloads");
+        }
+    }
+}
+impl Drop for Claims<'_> {
+    fn drop(&mut self) {
+        if !self.keys.is_empty() {
+            let mut active = self.downloads.active.lock().unwrap();
+            for key in &self.keys {
+                active.remove(key);
+            }
+            self.downloads.released.send_replace(());
+        }
+    }
+}
+
 enum Expected {
     Page,
     Item { body: Body, entry: InventoryEntry },
@@ -363,6 +409,25 @@ impl Peer {
         )
         .await
     }
+    async fn page_needs(
+        &self,
+        remote: &str,
+        entries: &mut Vec<InventoryEntry>,
+        error: &mut Option<Error>,
+    ) -> Result<u64> {
+        let Value::Needs { prefix, epoch } = self
+            .store
+            .step(Step::Needs {
+                peer: remote.into(),
+                entries: entries.iter().map(|entry| entry.entry.clone()).collect(),
+            })
+            .await?
+        else {
+            return Err(protocol("page Needs decisions expected"));
+        };
+        retain_needed(entries, 0, prefix, error)?;
+        Ok(epoch)
+    }
     async fn pipeline_stream(
         &self,
         pipeline: &mut Pipeline,
@@ -372,6 +437,14 @@ impl Peer {
         batch: &mut Batch,
         delta: bool,
     ) -> Result<bool> {
+        let downloads = self
+            .runs
+            .lock()
+            .unwrap()
+            .get(&job.run.id)
+            .ok_or_else(|| protocol("unknown run"))?
+            .downloads
+            .clone();
         for tombstones in [true, false] {
             let mut after = None;
             self.request_page(pipeline, send, tombstones, None, delta)
@@ -398,23 +471,20 @@ impl Peer {
                     self.request_page(pipeline, send, tombstones, after.clone(), delta)
                         .await?;
                 }
-                let Value::Needs { prefix, epoch } = self
-                    .store
-                    .step(Step::Needs {
-                        peer: remote.into(),
-                        entries: page
-                            .entries
-                            .iter()
-                            .map(|entry| entry.entry.clone())
-                            .collect(),
-                    })
-                    .await?
-                else {
-                    return Err(protocol("page Needs decisions expected"));
-                };
+                // Subscribe before Needs to catch releases between its snapshot
+                // and claiming the missing keys, including already-finished pulls.
+                let released = downloads.released.subscribe();
                 let mut entries = page.entries;
                 let mut needs_error = None;
-                retain_needed(&mut entries, 0, prefix, &mut needs_error)?;
+                let mut epoch = self
+                    .page_needs(remote, &mut entries, &mut needs_error)
+                    .await?;
+                let _claims = downloads.claim(&entries).await;
+                if !entries.is_empty() && released.has_changed().expect("live downloads") {
+                    epoch = self
+                        .page_needs(remote, &mut entries, &mut needs_error)
+                        .await?;
+                }
                 if (PageTransfer {
                     peer: self,
                     remote,
@@ -726,6 +796,33 @@ mod tests {
             frame_bytes: bytes,
             envelope_bytes: bytes / 2,
         }
+    }
+
+    #[tokio::test]
+    async fn overlapping_pages_wait_without_holding_partial_claims_and_retry_on_drop() {
+        let downloads = Downloads::default();
+        let a = entry(10);
+        let mut b = entry(20);
+        b.entry.id = "b".into();
+        let mut other = a.clone();
+        other.entry.hash = None;
+        let owner = downloads.claim(std::slice::from_ref(&a)).await;
+        let mut released = downloads.released.subscribe();
+        let page = [a.clone(), b.clone()];
+        let waiting = downloads.claim(&page);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("second owner"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let disjoint = downloads.claim(&[b, other]).await;
+        drop(owner);
+        assert!(released.changed().await.is_ok());
+        drop(disjoint);
+        let retry = waiting.await;
+        drop(retry);
+        assert!(downloads.active.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
