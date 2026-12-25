@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0018-surface-first.sql"),
     include_str!("0019-physical-means.sql"),
     include_str!("0020-replica-coverage.sql"),
+    include_str!("0021-retained-postings.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -143,6 +144,53 @@ mod tests {
             row.get::<i64>(1).unwrap() as usize,
             item.envelope.as_ref().map_or(0, String::len)
         );
+    }
+
+    #[tokio::test]
+    async fn upgrade_distinguishes_stale_eligibility_from_intentional_suppression() {
+        for suppressed in [false, true] {
+            let db = libsql::Builder::new_local(":memory:")
+                .build()
+                .await
+                .unwrap()
+                .connect()
+                .unwrap();
+            apply_steps(&db, &MIGRATIONS[..20]).await.unwrap();
+            db.execute_batch(
+                "INSERT INTO tombstones VALUES('gone');
+                INSERT INTO record_headers VALUES('target',CAST('{}' AS BLOB),5,1,'hash');
+                INSERT INTO record_read_index VALUES('target',0,0,'');
+                INSERT INTO projections VALUES('structure',x'01');
+                INSERT OR REPLACE INTO projections VALUES('replica-coverage-v1',x'01');",
+            )
+            .await
+            .unwrap();
+            let targets = if suppressed { vec!["target"] } else { vec![] };
+            let validity = serde_json::json!({"closed": [],"superseded":targets});
+            db.execute(
+                "INSERT INTO projections VALUES('validity',?)",
+                [serde_json::to_vec(&validity).unwrap()],
+            )
+            .await
+            .unwrap();
+            apply(&db).await.unwrap();
+            let mut rows = db
+                .query(
+                    "SELECT EXISTS(SELECT 1 FROM projections WHERE key='structure'),
+                EXISTS(SELECT 1 FROM projections WHERE key='replica-coverage-v1'),
+                (SELECT value FROM projections WHERE key='validity')",
+                    (),
+                )
+                .await
+                .unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), i64::from(suppressed));
+            assert_eq!(row.get::<i64>(1).unwrap(), 0);
+            assert_eq!(
+                row.get::<Vec<u8>>(2).unwrap(),
+                serde_json::to_vec(&validity).unwrap()
+            );
+        }
     }
 
     #[tokio::test]

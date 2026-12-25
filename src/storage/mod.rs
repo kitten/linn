@@ -3528,6 +3528,23 @@ impl Store {
             return Err(Error::Invalid("canonical index order mismatch".into()));
         }
         drop(rows);
+        // Each eligible block belongs to both trees rooted at its own path.
+        let mut rows = snapshot.query(
+            "SELECT EXISTS(SELECT 1 FROM sections s JOIN record_read_index i ON i.record=s.record
+               WHERE (i.eligible & 2)!=0 AND (
+                 NOT EXISTS(SELECT 1 FROM nav_tree_rows WHERE block=s.id AND kind=0)
+                 OR NOT EXISTS(SELECT 1 FROM nav_tree_rows WHERE block=s.id AND kind=1)))
+             OR EXISTS(SELECT 1 FROM nav_tree_rows r
+               LEFT JOIN nav_trees t ON t.kind=r.kind AND t.id=r.tree
+               LEFT JOIN sections s ON s.id=r.block
+               WHERE t.record IS NULL OR t.record IS NOT s.record)
+             OR EXISTS(SELECT 1 FROM nav_trees t WHERE NOT EXISTS(
+               SELECT 1 FROM nav_tree_rows r WHERE r.kind=t.kind AND r.tree=t.id))",()
+        ).await?;
+        if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
+            return Err(Error::Invalid("tree membership coverage mismatch".into()));
+        }
+        drop(rows);
         self.db
             .execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)", ())
             .await

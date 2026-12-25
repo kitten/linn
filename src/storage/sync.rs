@@ -154,8 +154,7 @@ impl Additions {
         let generation: Vec<u8> = row.get(0)?;
         let catalog: Vec<u8> = row.get(1)?;
         let certificate: Vec<u8> = row.get(2)?;
-        let Ok((2, stamp, records, blocks)) =
-            serde_json::from_slice::<(u8, Vec<u8>, usize, usize)>(&catalog)
+        let Ok((2, stamp, _, _)) = serde_json::from_slice::<(u8, Vec<u8>, usize, usize)>(&catalog)
         else {
             return Ok(false);
         };
@@ -164,29 +163,7 @@ impl Additions {
         {
             return Ok(false);
         }
-        if !certificate.is_empty() {
-            return Ok(certificate == catalog);
-        }
-        // Pre-certificate stores still need the complete coverage check.
-        drop(rows);
-        let mut rows = db
-            .query(
-                "SELECT count(*),coalesce(max(s.id),0),coalesce(max(o.id),0),
-             (SELECT count(*) FROM block_order),
-             (SELECT count(*) FROM records r JOIN record_headers h ON h.record=r.id
-              JOIN record_read_index i ON i.record=r.id JOIN record_index_totals t ON t.record=r.id)
-             FROM sections s
-             JOIN vectors v ON v.id=s.id AND v.record=s.record JOIN block_order o ON o.physical=s.id JOIN nav_blocks n ON n.id=s.id AND n.record=s.record
-             WHERE s.id>0 AND o.id>0 AND typeof(v.emb)='blob' AND length(v.emb)=2048",
-                (),
-            )
-            .await?;
-        let row = rows.next().await?.unwrap();
-        Ok(row.get::<i64>(0)? == blocks as i64
-            && row.get::<i64>(1)? == blocks as i64
-            && row.get::<i64>(2)? == blocks as i64
-            && row.get::<i64>(3)? == blocks as i64
-            && row.get::<i64>(4)? == records as i64)
+        Ok(certificate == catalog)
     }
 }
 
@@ -1060,6 +1037,37 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn import_repairs_missing_retained_tree_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("postings.db");
+        let replica = Replica::open(&path).await.unwrap();
+        replica.apply(&item("a"), None).await.unwrap();
+        replica.finish().await.unwrap();
+        assert_eq!(
+            replica
+                .db
+                .execute("DELETE FROM nav_tree_rows", ())
+                .await
+                .unwrap(),
+            2
+        );
+        assert!(Store::open(&path).await.unwrap().integrity().await.is_err());
+        replica.apply(&item("b"), None).await.unwrap();
+        replica.finish().await.unwrap();
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+        assert!(Additions::compatible(&replica.db).await.unwrap());
+        let mut rows = replica
+            .db
+            .query("SELECT count(*) FROM ordered_tree_rows WHERE block=1", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            2
+        );
+    }
+
+    #[tokio::test]
     async fn rebuild_discards_orphans_and_repairs_permuted_order() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orphan.db");
@@ -1131,30 +1139,19 @@ mod schema_tests {
         }
         replica.finish().await.unwrap();
         assert!(Additions::compatible(&replica.db).await.unwrap());
-        // Upgrades take the old coverage check exactly until publication.
-        let tx = replica
-            .transaction(TransactionBehavior::Immediate)
-            .await
-            .unwrap();
-        tx.execute(
-            "UPDATE projections SET value=x'' WHERE key='replica-coverage-v1'",
-            (),
-        )
-        .await
-        .unwrap();
-        assert!(Additions::compatible(&tx).await.unwrap());
-        tx.execute("DELETE FROM vectors WHERE id=2", ())
-            .await
-            .unwrap();
-        tx.execute(
-            "INSERT OR REPLACE INTO projections VALUES('replica-coverage-v1',x'')",
-            (),
-        )
-        .await
-        .unwrap();
-        assert!(!Additions::compatible(&tx).await.unwrap());
-        tx.rollback().await.unwrap();
         for invalidate in [
+            "UPDATE projections SET value=x'' WHERE key='replica-coverage-v1'",
+            "DELETE FROM nav_block_words",
+            "DELETE FROM nav_section_words",
+            "DELETE FROM nav_tree_rows",
+            "INSERT INTO nav_links VALUES('a','b')",
+            "INSERT INTO record_basenames VALUES('x','a')",
+            "UPDATE nav_lexemes SET norm='changed'",
+            "DELETE FROM section_order",
+            "DELETE FROM tree_order",
+            "UPDATE nav_sections SET ordinal=42",
+            "UPDATE nav_trees SET record='wrong'",
+            "INSERT INTO pos_pair_lookup VALUES('one','two',1)",
             "UPDATE projections SET value=x'00' WHERE key='block-model-v1'",
             "UPDATE projections SET value=x'00' WHERE key='structure'",
             "DELETE FROM projections WHERE key='record-headers-v1'",

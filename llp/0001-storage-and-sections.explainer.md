@@ -564,8 +564,12 @@ range. Retire obsolete means and beam terms and update only changed rows.
 Version 20 certifies dense replica coverage with the exact published read
 catalog stamp and counts. Changes to the covered derived tables invalidate
 the certificate. Record and section writes already invalidate the structure
-and read catalog. An empty certificate requires the full legacy join before
-reuse. A missing or mismatched certificate requires reconstruction. Only
+and read catalog. Version 21 retires prior certificates and extends invalidation
+to navigation, order mappings, links, basenames and POS pair postings. On
+upgrade, rebuild inconsistent structure and eligibility from persisted validity
+when a forgotten target was revived only in validity. Check tree membership
+coverage during `index:check`. A missing, empty or mismatched certificate
+requires reconstruction. Only
 dense reconstruction and extension of verified dense rows may certify a
 publication. Local erasure leaves the next publication uncertified.
 The legacy `metadata.version` identifies the original format,
