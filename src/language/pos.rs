@@ -71,15 +71,25 @@ impl Store {
     }
 
     // @ref LLP 0001#indexed-pos-preflight
-    pub(crate) async fn prepare_pos_pair_lookup(&self) -> Result<()> {
+    pub(crate) async fn prepare_pos_pair_lookup(&self) -> Result<bool> {
         if self.pair_lookup_ready().await? {
-            return Ok(());
+            return Ok(true);
         }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
+        // An unreadable generation marker cannot prove coverage. The writer
+        // can regenerate from originals, while query errors stay explicit.
+        let generation = match self.pos_generation().await {
+            Ok(value) => value,
+            Err(crate::error::Error::Json(_)) => {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut rows = tx.query(
             "SELECT count(*) FROM pos_relations p JOIN sections s ON s.id=p.block AND s.record=p.record JOIN records r ON r.id=p.record AND r.body_hash=p.body_hash WHERE p.identity=? AND p.generation=?",
-            libsql::params![POS_IDENTITY, self.pos_generation().await?],
+            libsql::params![POS_IDENTITY, generation],
         ).await?;
         let valid = rows.next().await?.unwrap().get::<i64>(0)? as usize;
         drop(rows);
@@ -88,7 +98,7 @@ impl Store {
         drop(rows);
         if valid != self.block_count() || count != valid {
             tx.rollback().await?;
-            return Ok(());
+            return Ok(false);
         }
         tx.execute("DELETE FROM pos_pair_lookup", ()).await?;
         tx.execute("INSERT OR IGNORE INTO pos_pair_lookup SELECT json_extract(r.value,'$.left'),json_extract(r.value,'$.right'),p.block FROM pos_relations p,json_each(CAST(p.data AS TEXT)) u,json_each(u.value,'$[2]') r", ()).await?;
@@ -98,7 +108,7 @@ impl Store {
         )
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     // Absence is conclusive only for a complete, current source publication.

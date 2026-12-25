@@ -607,6 +607,8 @@ Version 25 retires older POS and replica certificates. Matching historical
 identities could cover incomplete evidence. Recompute annotations once on
 the next publication. Pair posting changes invalidate the lookup separately.
 Repair missing postings from verified annotations before local forget.
+If generation or coverage checks prevent repair, discard the lookup and
+retag surviving records from original text before certifying the publication.
 A rebuilt pair lookup alone cannot authorize annotation reuse.
 The legacy `metadata.version` identifies the original format,
 not migration progress.

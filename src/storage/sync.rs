@@ -894,11 +894,14 @@ impl Replica {
 mod schema_tests {
     use super::*;
     fn item(id: &str) -> Item {
-        let envelope = serde_json::json!({"id":id,"body":"Original bytes."}).to_string();
+        item_with_body(id, "Original bytes.")
+    }
+    fn item_with_body(id: &str, body: &str) -> Item {
+        let envelope = serde_json::json!({"id":id,"body":body}).to_string();
         Item {
             id: id.into(),
             envelope_hash: Some(hash(envelope.as_bytes())),
-            body_hash: Some(hash(b"Original bytes.")),
+            body_hash: Some(hash(body.as_bytes())),
             envelope: Some(envelope),
         }
     }
@@ -1488,6 +1491,39 @@ mod schema_tests {
         assert_ne!(before, r.lexical_version().await.unwrap());
         r.finish().await.unwrap();
         Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn forget_recovers_pairs_when_incremental_generation_is_lost() {
+        for damage in [
+            "DELETE FROM projections WHERE key='pos-generation-v1'",
+            "UPDATE projections SET value=CAST('[[],[]]' AS BLOB) WHERE key='pos-generation-v1'",
+            "UPDATE projections SET value=x'7b' WHERE key='pos-generation-v1'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pairs.db");
+            let keep = item_with_body("keep", "We use a local cache for fast access.");
+            let r = Replica::open(&path).await.unwrap();
+            r.apply(&keep, None).await.unwrap();
+            r.finish().await.unwrap();
+            r.apply(&item("drop"), None).await.unwrap();
+            r.finish().await.unwrap();
+            assert!(
+                r.db.execute("DELETE FROM pos_pair_lookup", ())
+                    .await
+                    .unwrap()
+                    > 0
+            );
+            assert_eq!(r.db.execute(damage, ()).await.unwrap(), 1);
+            let mut store = Store::open(&path).await.unwrap();
+            store.forget("drop").await.unwrap();
+            store.integrity().await.unwrap();
+            let mut rows =
+                r.db.query("SELECT 1 FROM pos_pair_lookup LIMIT 1", ())
+                    .await
+                    .unwrap();
+            assert!(rows.next().await.unwrap().is_some());
+        }
     }
 
     #[tokio::test]

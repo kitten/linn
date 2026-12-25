@@ -3480,13 +3480,12 @@ impl Store {
                 [self.pair_lookup_identity()?],
             )
             .await?;
-        let reuse_pos = rows.next().await?.is_some();
+        let certified = rows.next().await?.is_some();
         drop(rows);
-        if reuse_pos {
-            // A live writer can outlast a posting repair or invalidation.
-            // Restore the lookup before erasure retires the old generation.
-            self.prepare_pos_pair_lookup().await?;
-        } else {
+        // Missing generation evidence can prevent lookup repair. Recompute
+        // from original text unless both the annotations and lookup are ready.
+        let reuse_pos = certified && self.prepare_pos_pair_lookup().await?;
+        if !reuse_pos {
             tx.execute("DELETE FROM pos_pair_lookup", ()).await?;
         }
         publication::erase_record(&tx, rid).await?;
