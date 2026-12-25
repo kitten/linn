@@ -625,6 +625,10 @@ after a conflicting migration commits. Application owners close cached handles
 and retire on that error under LLP 0007. Publication/model identity checks remain
 separate; SQL schema equality alone does not prove binary compatibility.
 
+Give each erasure checkpoint request a fresh marker. After truncation, reacquire
+the write lock and check the schema before clearing only the observed marker.
+A later erasure keeps its own request even if the earlier checkpoint succeeded.
+
 Migrations preserve original bodies, immutable envelopes, hashes, references and
 tombstones. Rebuildable index data may be replaced. Model and derived-publication
 versions remain separate compatibility checks. Test upgrades from supported old

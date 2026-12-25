@@ -767,7 +767,7 @@ impl Replica {
         }
         if erased {
             tx.execute(
-                "INSERT OR REPLACE INTO sync_state VALUES('erase-checkpoint',1)",
+                "INSERT OR REPLACE INTO sync_state VALUES('erase-checkpoint',random())",
                 (),
             )
             .await?;

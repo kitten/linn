@@ -53,15 +53,7 @@ pub(super) async fn enable_wal(db: &Connection) -> Result<()> {
     // Keep FULL durability. Short reader snapshots allow automatic checkpoints;
     // truncate reusable WAL space when it exceeds the ordinary checkpoint size.
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=4194304;").await?;
-    let mut rows = db
-        .query("SELECT 1 FROM sync_state WHERE key='erase-checkpoint'", ())
-        .await?;
-    let pending = rows.next().await?.is_some();
-    drop(rows);
-    if pending {
-        checkpoint_erasure(db).await?;
-    }
-    Ok(())
+    checkpoint_erasure(db).await
 }
 
 pub(super) async fn settle_wal(db: &Connection) -> Result<()> {
@@ -75,6 +67,20 @@ pub(super) async fn settle_wal(db: &Connection) -> Result<()> {
 }
 
 pub(super) async fn checkpoint_erasure(db: &Connection) -> Result<()> {
+    let marker = {
+        let tx = db.transaction().await?;
+        migrations::check(&tx).await?;
+        let mut rows = tx
+            .query(
+                "SELECT value FROM sync_state WHERE key='erase-checkpoint'",
+                (),
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(());
+        };
+        row.get::<i64>(0)?
+    };
     let mut rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
     let busy = rows.next().await?.unwrap().get::<i64>(0)? != 0;
     drop(rows);
@@ -84,8 +90,22 @@ pub(super) async fn checkpoint_erasure(db: &Connection) -> Result<()> {
                 .into(),
         ));
     }
-    db.execute("DELETE FROM sync_state WHERE key='erase-checkpoint'", ())
+    clear_checkpoint(db, marker).await
+}
+
+// Checkpointing requires autocommit. Another writer can upgrade the schema
+// or commit a new erasure before we reacquire the writer lock.
+async fn clear_checkpoint(db: &Connection, marker: i64) -> Result<()> {
+    let tx = db
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
+    migrations::check(&tx).await?;
+    tx.execute(
+        "DELETE FROM sync_state WHERE key='erase-checkpoint' AND value=?",
+        [marker],
+    )
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -147,7 +167,7 @@ pub(super) async fn erase_record(db: &Connection, id: &str) -> Result<()> {
     db.execute("DELETE FROM sync_incoming WHERE id=?", [id])
         .await?;
     db.execute(
-        "INSERT OR REPLACE INTO sync_state VALUES('erase-checkpoint',1)",
+        "INSERT OR REPLACE INTO sync_state VALUES('erase-checkpoint',random())",
         (),
     )
     .await?;
@@ -305,6 +325,44 @@ mod tests {
             .get(0)
             .unwrap()
     }
+    #[tokio::test]
+    async fn checkpoint_cleanup_fences_new_schema_and_later_erasure() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Builder::new_local(dir.path().join("checkpoint.db"))
+            .build()
+            .await
+            .unwrap();
+        let db = database.connect().unwrap();
+        migrations::apply(&db).await.unwrap();
+        enable_wal(&db).await.unwrap();
+        let writer = database.connect().unwrap();
+        writer
+            .execute("INSERT INTO sync_state VALUES('erase-checkpoint',42)", ())
+            .await
+            .unwrap();
+        clear_checkpoint(&db, 41).await.unwrap();
+        assert_eq!(
+            count(&db, "sync_state WHERE key='erase-checkpoint'").await,
+            1
+        );
+        writer
+            .execute_batch(&format!("PRAGMA user_version={}", migrations::VERSION + 1))
+            .await
+            .unwrap();
+        assert!(matches!(
+            clear_checkpoint(&db, 42).await,
+            Err(Error::Schema { .. })
+        ));
+        assert!(matches!(
+            checkpoint_erasure(&db).await,
+            Err(Error::Schema { .. })
+        ));
+        assert_eq!(
+            count(&writer, "sync_state WHERE key='erase-checkpoint'").await,
+            1
+        );
+    }
+
     #[tokio::test]
     async fn joined_commits_do_not_publish_and_owner_drop_rolls_back_every_helper() {
         let database = Builder::new_local(":memory:").build().await.unwrap();
