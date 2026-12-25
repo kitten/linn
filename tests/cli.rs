@@ -1149,3 +1149,73 @@ fn suggestions_quote_the_explicit_store() {
     }
     cli(&db, &["daemon:stop"], None);
 }
+
+#[test]
+fn fetch_survives_rebuild_and_bundle_restore_but_respects_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.db");
+    let target = dir.path().join("target.db");
+    let bundle = dir.path().join("backup.jsonl");
+    let invoke = |db: &std::path::Path, args: &[&str], body, code| {
+        let output = cli(db, args, body);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let body = "Glacier survey records café temperatures.\r\n";
+    let added = invoke(
+        &source,
+        &["add", "-", "--unscoped", "--json"],
+        Some(body),
+        0,
+    );
+    let page = invoke(&source, &["search", "glacier survey", "--json"], None, 0);
+    assert_eq!(page["status"], "results");
+    assert_eq!(page["call"], 1);
+    assert_eq!(page["cards"][0]["record"], added["record"]);
+    let fetch = page["cards"][0]["fetch"].as_str().unwrap();
+    assert!(fetch.contains(":v1:"));
+    let show = ["show", fetch, "--all", "--json"];
+    let original = invoke(&source, &show, None, 0);
+    assert_eq!(original["text"], body);
+    assert_eq!(original["truncated"], false);
+    assert!(cli(&source, &["index:rebuild"], None).status.success());
+    assert_eq!(invoke(&source, &show, None, 0), original);
+    assert!(
+        cli(
+            &source,
+            &[
+                "export",
+                "--all-states",
+                "--output",
+                bundle.to_str().unwrap()
+            ],
+            None
+        )
+        .status
+        .success()
+    );
+    assert!(
+        cli(&target, &["import", bundle.to_str().unwrap()], None)
+            .status
+            .success()
+    );
+    assert_eq!(invoke(&target, &show, None, 0), original);
+    let update = invoke(
+        &target,
+        &["add", "-", "--unscoped", "--parent", fetch, "--json"],
+        Some("Revised survey."),
+        0,
+    );
+    let stale = invoke(&target, &show, None, 1);
+    assert_eq!(stale["status"], "not_current");
+    assert_eq!(stale["superseded_by"], update["record"]);
+    assert_ne!(stale["text"], body);
+    for db in [&source, &target] {
+        assert!(cli(db, &["daemon:stop"], None).status.success());
+    }
+}
