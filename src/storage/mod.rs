@@ -2310,12 +2310,16 @@ impl Store {
         }
     }
     pub async fn rebuild(&mut self) -> Result<()> {
-        self.reconstruct(false).await
+        self.reconstruct(false, None).await
     }
-    async fn reconstruct(&mut self, reuse_pos: bool) -> Result<()> {
+    async fn reconstruct(
+        &mut self,
+        reuse_pos: bool,
+        additions: Option<&sync::Additions>,
+    ) -> Result<()> {
         let previous = self.begin_write_cache().await?;
         let tx = self.publication_transaction().await?;
-        let result = self.rebuild_inner(reuse_pos).await;
+        let result = self.rebuild_inner(reuse_pos, additions).await;
         let result = self.commit_publication(tx, result, false).await;
         let result = self.finish_write_cache(previous, result).await;
         self.write_outcome(result)
@@ -2373,7 +2377,11 @@ impl Store {
         }
         Ok(new)
     }
-    async fn rebuild_inner(&mut self, reuse_pos: bool) -> Result<()> {
+    async fn rebuild_inner(
+        &mut self,
+        reuse_pos: bool,
+        additions: Option<&sync::Additions>,
+    ) -> Result<()> {
         self.materialize_records().await?;
         self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
             .await?;
@@ -2382,18 +2390,52 @@ impl Store {
         self.block_count = self.rows.len();
         self.validity = Validity::project(&self.records.values().cloned().collect::<Vec<_>>());
         self.vectors.clear();
-        self.vectors_loaded = true;
+        // Old IDs remain valid strictly before the first insertion. A shifted
+        // block keeps its exact model output, but gets a new FTS rowid.
+        let stable = additions.map_or(0, |delta| {
+            self.rows
+                .values()
+                .take_while(|b| b.record.as_str() < delta.first())
+                .count()
+        });
+        self.vectors_loaded = additions.is_none();
+        if let Some(delta) = additions {
+            let mut old = self.db.query(
+                "SELECT s.record,s.start,s.end,s.body,v.emb FROM sections s JOIN vectors v ON v.id=s.id WHERE s.id>? ORDER BY s.id",
+                [stable as i64]
+            ).await?;
+            for b in self
+                .rows
+                .values()
+                .skip(stable)
+                .filter(|b| !delta.ids.contains(&b.record))
+            {
+                let Some(row) = old.next().await? else { break };
+                if row.get::<String>(0)? == b.record
+                    && row.get::<i64>(1)? == b.start as i64
+                    && row.get::<i64>(2)? == b.end as i64
+                    && row.get::<String>(3)? == b.text
+                {
+                    let mut vector = Vec::new();
+                    crate::retrieval::similarity::append_le_f32(
+                        &mut vector,
+                        &row.get::<Vec<u8>>(4)?,
+                    );
+                    self.vectors.insert(b.id, vector);
+                }
+            }
+        }
         let mut missing = Vec::new();
         let mut ids = Vec::new();
-        for (&sid, b) in &self.rows {
-            ids.push(sid);
-            missing.push(b.text.clone());
+        for (&sid, b) in self.rows.range(stable + 1..) {
+            if !self.vectors.contains_key(&sid) {
+                ids.push(sid);
+                missing.push(b.text.clone());
+            }
         }
         if !missing.is_empty() {
             let vectors = self.encoder()?.batch(&missing);
-            for (id, v) in ids.into_iter().zip(vectors) {
-                self.vectors.insert(id, v);
-            }
+            self.vectors.extend(ids.into_iter().zip(vectors));
         }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
@@ -2402,7 +2444,12 @@ impl Store {
         } else {
             HashMap::new()
         };
-        tx.execute("DELETE FROM sections", ()).await?;
+        if additions.is_some() {
+            tx.execute("DELETE FROM sections WHERE id>?", [stable as i64])
+                .await?;
+        } else {
+            tx.execute("DELETE FROM sections", ()).await?;
+        }
 
         tx.execute(
             "INSERT OR REPLACE INTO projections VALUES('validity',?)",
@@ -2426,7 +2473,7 @@ impl Store {
             )
             .await?;
         }
-        for b in self.rows.values() {
+        for b in self.rows.values().skip(stable) {
             let section = &self.sections[&b.record][b.ordinal];
             let heading = if b.start == section.span.start {
                 b.heading.as_str()
@@ -2481,7 +2528,7 @@ impl Store {
         self.navigation();
         self.persist_structure().await?;
         self.prepare_fallback_artifacts().await?;
-        self.publish_pos_with(Some(annotations)).await?;
+        self.publish_pos_with(Some(annotations), stable).await?;
         self.publish_catalog().await?;
         self.complete_publication().await
     }

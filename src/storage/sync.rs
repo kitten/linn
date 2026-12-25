@@ -119,6 +119,57 @@ impl Item {
         Ok(record)
     }
 }
+// Captured under the same writer lock before records invalidate the old
+// generation. Only pure additions can preserve a dense canonical prefix.
+#[derive(Default)]
+pub(super) struct Additions {
+    pub(super) ids: std::collections::BTreeSet<String>,
+}
+impl Additions {
+    pub(super) fn first(&self) -> &str {
+        self.ids.first().expect("nonempty additions")
+    }
+    async fn compatible(db: &Connection) -> Result<bool> {
+        let mut rows = db
+            .query(
+                "SELECT s.value,c.value FROM projections s
+             JOIN projections c ON c.key='record-read-v1'
+             JOIN projections m ON m.key='block-model-v1' AND m.value=?
+             JOIN projections h ON h.key='record-headers-v1'
+             JOIN projections t ON t.key='record-totals-v1' AND t.value=s.value
+             JOIN projections b ON b.key='basenames-v1' AND b.value=s.value
+             WHERE s.key='structure'",
+                [crate::language::embedding::ARTIFACT_MODEL.as_bytes()],
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(false);
+        };
+        let generation: Vec<u8> = row.get(0)?;
+        let Ok((2, stamp, _, blocks)) =
+            serde_json::from_slice::<(u8, Vec<u8>, usize, usize)>(&row.get::<Vec<u8>>(1)?)
+        else {
+            return Ok(false);
+        };
+        if stamp != generation
+            || !stamp.starts_with(&[super::structure_version().as_slice(), b":"].concat())
+        {
+            return Ok(false);
+        }
+        drop(rows);
+        let mut rows = db
+            .query(
+                "SELECT count(*),coalesce(max(s.id),0) FROM sections s
+             JOIN vectors v ON v.id=s.id AND v.record=s.record
+             WHERE s.id>0 AND typeof(v.emb)='blob' AND length(v.emb)=2048",
+                (),
+            )
+            .await?;
+        let row = rows.next().await?.unwrap();
+        Ok(row.get::<i64>(0)? == blocks as i64 && row.get::<i64>(1)? == blocks as i64)
+    }
+}
+
 pub struct Replica {
     _database: libsql::Database,
     pub(super) db: Connection,
@@ -526,6 +577,7 @@ impl Replica {
         drop(row);
         drop(rows);
         let mut changed = false;
+        let mut additions = None;
         loop {
             let mut rows = tx
                 .query("SELECT item FROM sync_incoming ORDER BY id LIMIT 256", ())
@@ -544,6 +596,9 @@ impl Replica {
             if items.is_empty() {
                 break;
             }
+            if !changed && !force && !pending && Additions::compatible(&tx).await? {
+                additions = Some(Additions::default());
+            }
             for item in items {
                 let applied = self.apply_published(&item, None).await?;
                 // Preserve the ID's ordinal through staging -> publication.
@@ -552,6 +607,11 @@ impl Replica {
                     .await?;
                 // A discarded staged original may already have a tombstone.
                 erased |= item.envelope.is_none() || !applied;
+                if item.envelope.is_none() {
+                    additions = None;
+                } else if applied && let Some(delta) = &mut additions {
+                    delta.ids.insert(item.id);
+                }
                 changed |= applied;
             }
         }
@@ -573,7 +633,12 @@ impl Replica {
             }
             let database = Builder::new_local(&self.path).build().await?;
             let mut store = Store::open_connection(database, self.db.clone(), true).await?;
-            store.reconstruct(!force && !pending).await?;
+            store
+                .reconstruct(
+                    !force && !pending,
+                    additions.as_ref().filter(|a| !a.ids.is_empty()),
+                )
+                .await?;
         }
         let mut readers = if let Some(barrier) = &self.read_barrier {
             Some(barrier.write().await)
@@ -669,6 +734,85 @@ mod schema_tests {
         let synced = snapshot(&path, &ctx).await;
         replica.rebuild().await.unwrap();
         assert_eq!(synced, snapshot(&path, &ctx).await);
+    }
+
+    #[tokio::test]
+    async fn incremental_publication_preserves_stable_rows_and_matches_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("incremental.db");
+        let records = ["b","d"].into_iter().map(|id| serde_json::from_value(serde_json::json!({
+            "id":id, "body":format!("# Cache policy {id}\nCache invalidation uses CacheKey01. Check the second sentence here.\n## More\n{}","Several additional words about storage. ".repeat(50))
+        })).unwrap()).collect();
+        drop(Store::build(&path, records).await.unwrap());
+        let replica = Replica::open(&path).await.unwrap();
+        async fn snapshot(path: &Path) -> (Vec<Vec<u8>>, Vec<serde_json::Value>) {
+            let mut store = Store::open(path).await.unwrap();
+            store.integrity().await.unwrap();
+            let mut bytes = Vec::new();
+            for sql in [
+                "SELECT emb FROM vectors ORDER BY id",
+                "SELECT data FROM pos_relations ORDER BY block",
+                "SELECT metadata FROM fallback_artifacts ORDER BY kind",
+                "SELECT data FROM fallback_vectors ORDER BY kind,part",
+                "SELECT data FROM nav_sections ORDER BY id",
+            ] {
+                let mut rows = store.db.query(sql, ()).await.unwrap();
+                while let Some(row) = rows.next().await.unwrap() {
+                    bytes.push(row.get(0).unwrap());
+                }
+            }
+            let mut pages = Vec::new();
+            for q in [
+                "cache invalidation",
+                "CacheKey01",
+                "additional storage words",
+                "original bytes",
+            ] {
+                pages.push(
+                    serde_json::to_value(store.agent(q, &Default::default()).await.unwrap())
+                        .unwrap(),
+                );
+            }
+            (bytes, pages)
+        }
+        for id in ["z", "c", "a", "d"] {
+            if matches!(id, "z" | "c") {
+                replica
+                    .db
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER stable_section BEFORE DELETE ON main.sections
+                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable section'); END;
+                     CREATE TEMP TRIGGER stable_pos BEFORE DELETE ON main.pos_relations
+                     WHEN old.record='b' BEGIN SELECT RAISE(ABORT,'stable pos'); END;",
+                    )
+                    .await
+                    .unwrap();
+            }
+            let change = if id == "d" {
+                Item {
+                    id: id.into(),
+                    envelope: None,
+                    envelope_hash: None,
+                    body_hash: None,
+                }
+            } else {
+                item(id)
+            };
+            assert!(replica.apply(&change, None).await.unwrap());
+            replica.finish().await.unwrap();
+            replica
+                .db
+                .execute_batch(
+                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos;",
+                )
+                .await
+                .unwrap();
+            let before = snapshot(&path).await;
+            replica.rebuild().await.unwrap();
+            let after = snapshot(&path).await;
+            assert!(before.0 == after.0, "different derived bytes after {id}");
+            assert_eq!(before.1, after.1, "different page after {id}");
+        }
     }
 
     #[tokio::test]

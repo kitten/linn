@@ -2304,7 +2304,8 @@ Finish moves staged originals and tombstones, builds all derived indexes and
 clears staging in one checked immediate transaction. After schema and source
 snapshot checks, reconstruct directly from the authoritative envelopes, skipping
 the ordinary query-open repair of projections about to be replaced. Reuse
-unchanged annotations only under LLP 0001#pos-publication. Internal joined
+unchanged annotations only under LLP 0001#pos-publication and unchanged
+block work under LLP 0001#embedding-publication. Internal joined
 transaction scopes cannot expose an intermediate publication. A crash or failure restores staging and the
 preceding complete query publication; retry finish through sync or rebuild. The
 legacy pending marker is recovered under LLP 0001. Apply acknowledges durable

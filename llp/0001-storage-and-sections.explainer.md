@@ -902,6 +902,13 @@ with a missing or different marker refuses ordinary operations and asks for
 An empty store may initialize the marker. Only the explicit rebuild command may
 open an incompatible publication, and it must rebuild before returning results.
 Rebuild publishes the marker in the same transaction as all block vectors.
+For replica additions, check the model, structural generation, catalog and
+dense block/vector coverage under the writer lock before invalidation. Keep
+sections, lexical indexes, vectors and valid annotations before the first
+inserted record in place. For shifted IDs reuse only the same record, span
+and exact block text, then publish in canonical order. Optimize secure-delete
+segments before commit. Gaps, erasure, legacy recovery, incompatible markers
+and explicit rebuild take the full block construction path.
 Fallback and section-mean publications independently check the same model identity
 and the structural generation. Changing the model therefore requires a rebuild,
 not a startup corpus scan or an implicit lifecycle reprojection.
