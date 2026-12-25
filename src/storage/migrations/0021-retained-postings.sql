@@ -6,12 +6,14 @@ DELETE FROM projections WHERE key='structure'
  AND EXISTS(
    SELECT 1 FROM record_read_index i JOIN record_headers h USING(record)
    WHERE i.eligible=0 AND h.body_bytes>0
+    AND json_valid(CAST(h.data AS TEXT))
+    AND EXISTS(SELECT 1 FROM projections WHERE key='validity' AND json_valid(CAST(value AS TEXT)))
     AND coalesce(json_extract(CAST(h.data AS TEXT),'$.state'),'accepted')='accepted'
     AND json_extract(CAST(h.data AS TEXT),'$.close') IS NULL
     AND i.record NOT IN (
-      SELECT j.value FROM projections p,json_each(CAST(p.value AS TEXT),'$.closed') j WHERE p.key='validity'
+      SELECT j.value FROM projections p,json_each(CASE WHEN json_valid(CAST(p.value AS TEXT)) THEN CAST(p.value AS TEXT) END,'$.closed') j WHERE p.key='validity'
       UNION ALL
-      SELECT j.value FROM projections p,json_each(CAST(p.value AS TEXT),'$.superseded') j WHERE p.key='validity'
+      SELECT j.value FROM projections p,json_each(CASE WHEN json_valid(CAST(p.value AS TEXT)) THEN CAST(p.value AS TEXT) END,'$.superseded') j WHERE p.key='validity'
     )
  );
 -- Previous coverage could not attest to all retained postings.

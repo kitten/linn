@@ -109,6 +109,13 @@ impl Store {
             .execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)", ())
             .await
             .map_err(|e| Error::Invalid(format!("exact index integrity: {e}")))?;
+        let mut rows=snapshot.query("SELECT EXISTS(SELECT 1 FROM sections s LEFT JOIN stem t ON t.rowid=s.id
+            WHERE t.text IS NOT (s.heading || char(10) || s.body))
+            OR EXISTS(SELECT 1 FROM stem t LEFT JOIN sections s ON s.id=t.rowid WHERE s.id IS NULL)",()).await?;
+        if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
+            return Err(Error::Invalid("stem posting coverage mismatch".into()));
+        }
+        drop(rows);
         self.db
             .execute("INSERT INTO stem(stem) VALUES('integrity-check')", ())
             .await?;

@@ -1122,6 +1122,40 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn damaged_lexical_rows_and_validity_require_reconstruction() {
+        for damage in [
+            "INSERT INTO fts(fts,rowid,heading,body,parts) SELECT 'delete',id,heading,body,parts FROM sections WHERE id=1",
+            "DELETE FROM stem WHERE rowid=1",
+            "UPDATE stem SET text='wrong' WHERE rowid=1",
+            r#"UPDATE projections SET value=CAST('{"closed":["b"],"superseded":[]}' AS BLOB) WHERE key='validity'"#,
+            "UPDATE projections SET value=x'7b' WHERE key='validity'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lexical.db");
+            let r = Replica::open(&path).await.unwrap();
+            r.apply(&item("a"), None).await.unwrap();
+            r.finish().await.unwrap();
+            r.db.execute(damage, ()).await.unwrap();
+            assert!(!Additions::compatible(&r.db).await.unwrap(), "{damage}");
+            r.apply(&item("b"), None).await.unwrap();
+            r.finish().await.unwrap();
+            let mut rows=r.db.query("SELECT (SELECT count(*) FROM fts WHERE fts MATCH 'original'),(SELECT count(*) FROM stem WHERE stem MATCH 'original'),eligible FROM record_read_index WHERE record='b'",()).await.unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(
+                [0, 1, 2].map(|i| row.get::<i64>(i).unwrap()),
+                [2, 2, 3],
+                "{damage}"
+            );
+            drop(row);
+            drop(rows);
+            Store::open(&path).await.unwrap().integrity().await.unwrap();
+            r.db.execute(damage, ()).await.unwrap();
+            r.rebuild().await.unwrap();
+            Store::open(&path).await.unwrap().integrity().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn import_repairs_missing_retained_tree_members() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("postings.db");

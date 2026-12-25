@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0019-physical-means.sql"),
     include_str!("0020-replica-coverage.sql"),
     include_str!("0021-retained-postings.sql"),
+    include_str!("0022-publication-guards.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -143,6 +144,38 @@ mod tests {
         assert_eq!(
             row.get::<i64>(1).unwrap() as usize,
             item.envelope.as_ref().map_or(0, String::len)
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_legacy_validity_cannot_block_forward_migration() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap()
+            .connect()
+            .unwrap();
+        apply_steps(&db, &MIGRATIONS[..12]).await.unwrap();
+        db.execute_batch(
+            "INSERT INTO tombstones VALUES('gone');
+            INSERT INTO record_headers VALUES('target',CAST('{}' AS BLOB),5,1,'hash');
+            INSERT INTO record_read_index VALUES('target',0,0,'');
+            INSERT INTO projections VALUES('validity',x'7b');",
+        )
+        .await
+        .unwrap();
+        apply(&db).await.unwrap();
+        assert_eq!(version(&db).await.unwrap(), VERSION);
+        let mut rows = db
+            .query(
+                "SELECT eligible FROM record_read_index WHERE record='target'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            0
         );
     }
 

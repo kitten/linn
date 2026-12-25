@@ -2557,6 +2557,7 @@ impl Store {
             // Parent delete triggers cannot reach orphaned physical keys.
             tx.execute_batch(
                 "DELETE FROM projections WHERE key='record-headers-v1';
+                INSERT INTO fts(fts) VALUES('delete-all');
                 DELETE FROM sections; DELETE FROM block_order;
                 DELETE FROM vectors; DELETE FROM stem; DELETE FROM pos_pair_lookup;",
             )

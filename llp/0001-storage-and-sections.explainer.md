@@ -572,6 +572,12 @@ coverage during `index:check`. A missing, empty or mismatched certificate
 requires reconstruction. Only
 dense reconstruction and extension of verified dense rows may certify a
 publication. Local erasure leaves the next publication uncertified.
+Guard the version 21 JSON probe against unreadable derived metadata so a
+damaged projection cannot prevent upgrade and explicit reconstruction.
+Version 22 discards legacy receipts and uncertified bases. Changes to lifecycle
+metadata and lexical postings invalidate replica coverage. Rebuild clears
+the external FTS index before deleting sections, avoiding a second deletion
+of missing postings. Normal erasure retains synchronous secure deletion.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 
