@@ -62,6 +62,75 @@ fn closed_stdout_does_not_panic() {
     cli(&db, &["daemon:stop"], None);
 }
 
+#[cfg(unix)]
+#[test]
+fn closed_stderr_preserves_command_status_and_export_requires_a_writer() {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("errors.db");
+    let closed = || {
+        let (read, write) = UnixStream::pair().unwrap();
+        drop(read);
+        Stdio::from(OwnedFd::from(write))
+    };
+    for args in [
+        &["--unknown"][..],
+        &["search:more", "bad"],
+        &["list", "--limit", "0"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_linn"))
+            .arg("--store")
+            .arg(&db)
+            .args(args)
+            .stderr(closed())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_linn"))
+        .arg("--store")
+        .arg(&db)
+        .args([
+            "add",
+            "-",
+            "--unscoped",
+            "--source-path",
+            "/tmp/file",
+            "--json",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(closed())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"See [link](linn:missing).")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let record: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for (args, code) in [
+        (&["export"][..], 2),
+        (&["show", record["record"].as_str().unwrap()], 0),
+        (&["search", "link"], 0),
+        (&["-v"], 0),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_linn"))
+            .arg("--store")
+            .arg(&db)
+            .args(args)
+            .stdout(closed())
+            .stderr(closed())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+    }
+    cli(&db, &["daemon:stop"], None);
+}
+
 #[test]
 fn unknown_reference_and_link_warnings_quote_controls() {
     let tmp = tempfile::tempdir().unwrap();

@@ -102,6 +102,28 @@ fn terminal(mut command: Command, stdout: bool) -> Output {
 fn help_errors_and_status_obey_per_stream_disable_policy_in_a_pty() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("unused.db");
+    for args in [&[][..], &["--json"]] {
+        let mut implicit = Command::new(env!("CARGO_BIN_EXE_linn"));
+        implicit
+            .args(args)
+            .env("LINN_STORE", &db)
+            .env_remove("NO_COLOR")
+            .env_remove("CI")
+            .env("TERM", "xterm");
+        for cmd in [command(&db, args), implicit] {
+            let missing = terminal(cmd, false);
+            assert_eq!(missing.status.code(), Some(2));
+            assert!(missing.stdout.is_empty());
+            let usage = String::from_utf8(missing.stderr).unwrap();
+            assert!(
+                usage.contains("Usage:")
+                    && !usage.contains("daemon:status")
+                    && !usage.contains("index:rebuild"),
+                "{usage}"
+            );
+            assert_eq!(usage.contains('\x1b'), args.is_empty());
+        }
+    }
     let help = terminal(command(&db, &["--help"]), true);
     assert!(help.status.success());
     assert!(help.stdout.contains(&0x1b), "human help should be styled");

@@ -52,7 +52,7 @@ pub fn write_output(spool: &mut File, path: Option<PathBuf>) -> Result<()> {
             .map_err(|e| Error::Io(e.error))?;
         let style = presentation::current().err;
         if style.0 {
-            eprintln!(
+            diagnostic!(
                 "{} {}",
                 style.success("Export saved"),
                 style.quiet(&format!("({})", path.display()))

@@ -1,23 +1,32 @@
 //! @ref LLP 0004#runtime
 // Human and JSON responses may be piped to a consumer that exits early.
 // Keep the command's own status and diagnostics. Export uses fallible raw I/O.
-fn stdout_result(write: io::Result<()>) -> io::Result<()> {
+fn allow_closed_pipe(write: io::Result<()>) -> io::Result<()> {
     match write {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
     }
 }
 
+// Non-interactive diagnostics are best effort. Prompts use checked writes
+// so an invisible confirmation cannot proceed.
+macro_rules! diagnostic {
+    ($($args:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($args)*);
+    }};
+}
+
 macro_rules! outln {
     ($($args:tt)*) => {{
         use std::io::Write as _;
-        crate::cli::stdout_result(writeln!(std::io::stdout().lock(), $($args)*))?
+        crate::cli::allow_closed_pipe(writeln!(std::io::stdout().lock(), $($args)*))?
     }};
 }
 macro_rules! out {
     ($($args:tt)*) => {{
         use std::io::Write as _;
-        crate::cli::stdout_result(write!(std::io::stdout().lock(), $($args)*))?
+        crate::cli::allow_closed_pipe(write!(std::io::stdout().lock(), $($args)*))?
     }};
 }
 
@@ -283,7 +292,7 @@ fn root_help(raw: &[std::ffi::OsString]) -> bool {
     true
 }
 
-async fn parse_args() -> Result<Args> {
+async fn parse_args() -> Result<std::ops::ControlFlow<i32, Args>> {
     let raw: Vec<_> = std::env::args_os().collect();
     let policy = presentation::current();
     let mut command = Args::command().color(clap::ColorChoice::Never);
@@ -292,19 +301,21 @@ async fn parse_args() -> Result<Args> {
         command = command.mut_subcommand("help", |help| help.hide(true));
     }
     match command.clone().try_get_matches_from(&raw) {
-        Ok(matches) => Ok(Args::from_arg_matches(&matches).expect("validated CLI arguments")),
+        Ok(matches) => Ok(std::ops::ControlFlow::Continue(
+            Args::from_arg_matches(&matches).expect("validated CLI arguments"),
+        )),
         Err(error) => {
-            if root_help(&raw)
+            let rendered = if root_help(&raw)
                 && matches!(
                     error.kind(),
                     clap::error::ErrorKind::DisplayHelp
                         | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-                )
-            {
+                        | clap::error::ErrorKind::MissingSubcommand
+                ) {
                 let mut probe = raw.clone();
-                let help_index = probe
+                let help_index = (error.kind()==clap::error::ErrorKind::DisplayHelp).then(||probe
                     .iter()
-                    .rposition(|a| a == "--help" || a == "-h" || a == "help");
+                    .rposition(|a| a == "--help" || a == "-h" || a == "help")).flatten();
                 if help_index.is_none() {
                     probe.push("sync:status".into());
                 }
@@ -327,40 +338,28 @@ async fn parse_args() -> Result<Args> {
                     };
                     let mut command =
                         command.mut_subcommand("sync:pair", |c| c.hide(enrolled != Some(false)));
-                    command = command.color(if policy.out.0 {
-                        clap::ColorChoice::Always
-                    } else {
-                        clap::ColorChoice::Never
-                    });
-                    stdout_result(command.print_help())?;
-                    outln!();
-                    std::process::exit(error.exit_code());
-                }
-            }
-            let styled = if error.use_stderr() {
-                policy.err.0
-            } else {
-                policy.out.0
-            };
-            let rendered = error.render();
-            let text = if styled {
-                rendered.ansi().to_string()
-            } else {
-                rendered.to_string()
-            };
+                    command.render_help()
+                } else {error.render()}
+            } else {error.render()};
+            let style=if error.use_stderr(){policy.err}else{policy.out};
+            let mut text=if style.0 {rendered.ansi().to_string()} else {rendered.to_string()};
+            if !text.ends_with('\n') {text.push('\n');}
             if error.use_stderr() {
-                eprint!("{text}");
+                let _ = io::Write::write_fmt(&mut io::stderr().lock(), format_args!("{text}"));
             } else {
                 out!("{text}");
             }
-            std::process::exit(error.exit_code())
+            Ok(std::ops::ControlFlow::Break(error.exit_code()))
         }
     }
 }
 
 pub async fn run() -> Result<i32> {
     use crate::application::{AddOptions, Caller, Operation as Op};
-    let args = parse_args().await?;
+    let args = match parse_args().await? {
+        std::ops::ControlFlow::Continue(args) => args,
+        std::ops::ControlFlow::Break(code) => return Ok(code),
+    };
     let closing = matches!(&args.command, Command::Close { .. });
     let style = presentation::current().out;
     if let Some(store) = &args.store {
@@ -580,7 +579,7 @@ pub async fn run() -> Result<i32> {
             if matches!(error.code, crate::error::ErrorCode::Schema)) =>
         {
             progress.finish();
-            eprintln!(
+            diagnostic!(
                 "{} {}",
                 presentation::current().err.error("Index damaged:"),
                 recovery_message(&e)
@@ -637,7 +636,7 @@ pub async fn run() -> Result<i32> {
 }
 fn print_warnings(warnings: Vec<String>) {
     for warning in warnings {
-        eprintln!("{}", presentation::current().err.warning(&warning));
+        diagnostic!("{}", presentation::current().err.warning(&warning));
     }
 }
 
@@ -1074,10 +1073,10 @@ fn recovery_message(error: &Error) -> String {
 pub fn report_error(error: &crate::error::Error) {
     if let Error::Application(error) = error {
         for line in &error.diagnostics {
-            eprintln!("{line}");
+            diagnostic!("{line}");
         }
     }
-    eprintln!(
+    diagnostic!(
         "{} {}",
         presentation::current().err.error("linn:"),
         recovery_message(error)

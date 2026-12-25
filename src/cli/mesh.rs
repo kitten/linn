@@ -71,12 +71,12 @@ impl PairArgs {
         if !self.needs_confirmation() {
             return Ok(());
         }
-        eprintln!(
+        diagnostic!(
             "{}",
             super::presentation::current().err.warning(PAIR_NOTICE)
         );
         if enrolled {
-            eprintln!(
+            diagnostic!(
                 "{}",
                 guidance(
                     "This store already belongs to a mesh. Pairing can invite another peer or merge meshes. For a copied store that must run alongside its original, use linn sync:reset-identity first; it removes local enrollment while preserving records and deletions."
@@ -91,7 +91,7 @@ impl PairArgs {
         }
         use std::io::BufRead;
         let prompt_line = PromptLine;
-        eprint!("Continue with pairing? [y/N] ");
+        write!(std::io::stderr().lock(), "Continue with pairing? [y/N] ")?;
         std::io::stderr().flush()?;
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
@@ -163,7 +163,7 @@ fn prompt_invitation() -> Result<String> {
     }
     let _restore = Restore(fd, original);
     let prompt_line = PromptLine;
-    eprint!("Invitation: ");
+    write!(std::io::stderr().lock(), "Invitation: ")?;
     std::io::stderr().flush()?;
     let mut bytes = Vec::new();
     let mut reader = stdin.lock();
@@ -199,7 +199,10 @@ pub(super) fn offer_sync() -> Result<bool> {
     }
     loop {
         let prompt_line = PromptLine;
-        eprint!("This store joined the mesh. Start the first sync now? [Y/n] ");
+        write!(
+            std::io::stderr().lock(),
+            "This store joined the mesh. Start the first sync now? [Y/n] "
+        )?;
         std::io::stderr().flush()?;
         let mut answer = String::new();
         let read = std::io::stdin().lock().read_line(&mut answer)?;
@@ -210,7 +213,7 @@ pub(super) fn offer_sync() -> Result<bool> {
         match answer.trim().to_ascii_lowercase().as_str() {
             "" | "y" | "yes" => return Ok(true),
             "n" | "no" => return Ok(false),
-            _ => eprintln!("Enter yes or no."),
+            _ => diagnostic!("Enter yes or no."),
         }
     }
 }
@@ -692,12 +695,12 @@ fn render_report(report: &crate::mesh::jobs::Report) -> Result<()> {
         &text[label.len()..]
     );
     if !report.complete {
-        report_diagnostics(
+        super::allow_closed_pipe(report_diagnostics(
             report,
             super::presentation::current().err,
             details,
             &mut std::io::stderr().lock(),
-        )?;
+        ))?;
     }
     Ok(())
 }
@@ -1057,7 +1060,7 @@ pub(super) fn paired(starting: bool) -> Result<()> {
 
 pub(super) fn render(output: Output, json: bool) -> Result<()> {
     if let Some(message) = mesh_diagnostic(&output, json) {
-        eprintln!("{message}");
+        diagnostic!("{message}");
     }
     if json {
         outln!("{}", serde_json::to_string(&output)?);
@@ -1072,7 +1075,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
             expires,
             members,
         } => {
-            eprintln!(
+            diagnostic!(
                 "{}",
                 super::presentation::current().err.warning(PAIR_NOTICE)
             );
@@ -1085,7 +1088,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 })
                 .unwrap_or_else(|| format!("Unix time {expires}"));
             let err = super::presentation::current().err;
-            eprintln!(
+            diagnostic!(
                 "{} {invitation}\n{} {expiry} (single use)\n{}",
                 err.title(if err.0 {
                     "Invitation:"
@@ -1101,12 +1104,12 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
             );
             for member in members {
                 if err.0 {
-                    eprintln!("  Known peer ({member})");
+                    diagnostic!("  Known peer ({member})");
                 } else {
-                    eprintln!("  {member}");
+                    diagnostic!("  {member}");
                 }
             }
-            eprintln!("{}", err.title("On the other installation, run linn sync:pair --join and paste the invitation token."));
+            diagnostic!("{}", err.title("On the other installation, run linn sync:pair --join and paste the invitation token."));
             if super::presentation::current().out.0 {
                 outln!(
                     "\n{}",
@@ -1171,7 +1174,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                 }
                 outln!("{}", transport_text(style, &status.transport));
                 if let Some(error) = status.transport.error {
-                    eprintln!(
+                    diagnostic!(
                         "{}",
                         super::presentation::current().err.error(&format!(
                             "{}: {error}",
