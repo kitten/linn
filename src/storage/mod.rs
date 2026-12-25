@@ -1582,7 +1582,7 @@ impl Store {
             } else {
                 "'',x'5b5d'"
             };
-            let mut rows = self.db.query(&format!("SELECT b.id,b.record,b.ordinal,b.start,b.end,d.sz,r.body_hash,{presentation} FROM ordered_blocks b JOIN ordered_lengths d ON d.id=b.id JOIN record_headers r ON r.record=b.record WHERE b.id IN (SELECT value FROM json_each(?)) ORDER BY b.id"), [serde_json::to_string(chunk)?]).await?;
+            let mut rows = self.db.query(&format!("SELECT o.id,b.record,b.ordinal,b.start,b.end,d.sz,r.body_hash,{presentation} FROM block_order o JOIN nav_blocks b ON b.id=o.physical JOIN fts_docsize d ON d.id=b.id JOIN record_headers r ON r.record=b.record WHERE o.id IN (SELECT value FROM json_each(?)) ORDER BY o.id"), [serde_json::to_string(chunk)?]).await?;
             let mut blocks = Vec::with_capacity(chunk.len());
             while let Some(row) = rows.next().await? {
                 blocks.push(Block {
@@ -2053,12 +2053,12 @@ impl Store {
         let mut rows = self.db.query(
             "WITH words AS (
                 SELECT n.norm,w.block FROM nav_lexemes n
-                JOIN ordered_words w ON w.word=n.id
+                JOIN nav_block_words w ON w.word=n.id
                 WHERE n.norm IN (SELECT value FROM json_each(?1))
                    OR n.norm IN (SELECT value FROM json_each(?2))
             ), matches AS (
                 SELECT t.kind,t.tree,w.block,w.norm FROM words w
-                JOIN ordered_tree_rows t ON t.block=w.block
+                JOIN nav_tree_rows t ON t.block=w.block
             ), tree_words AS (
                 SELECT DISTINCT kind,tree,norm FROM matches
             ), qualified AS (
@@ -2072,14 +2072,16 @@ impl Store {
                 WHERE norm IN (SELECT value FROM json_each(?1))
                 GROUP BY kind,tree,block
             ), winners AS (
-                SELECT b.kind,b.tree,q.words,b.block,b.words block_words,
-                       row_number() OVER (PARTITION BY b.kind,b.tree ORDER BY b.hits DESC,b.block) choice
+                SELECT b.kind,b.tree,q.words,o.id AS block,b.words block_words,
+                       row_number() OVER (PARTITION BY b.kind,b.tree ORDER BY b.hits DESC,o.id) choice
                 FROM block_counts b JOIN qualified q ON q.kind=b.kind AND q.tree=b.tree
+                JOIN block_order o ON o.physical=b.block
             )
-            SELECT w.kind,w.tree,n.record,w.words,w.block,w.block_words
-            FROM winners w JOIN ordered_trees n ON n.kind=w.kind AND n.id=w.tree
+            SELECT w.kind,t.id,n.record,w.words,w.block,w.block_words
+            FROM winners w JOIN nav_trees n ON n.kind=w.kind AND n.id=w.tree
+            JOIN tree_order t ON t.kind=w.kind AND t.physical=w.tree
             JOIN record_read_index r ON r.record=n.record
-            WHERE choice=1 AND (r.eligible&2)!=0 AND (r.expires='' OR r.expires>?5) ORDER BY w.kind,w.tree",
+            WHERE choice=1 AND (r.eligible&2)!=0 AND (r.expires='' OR r.expires>?5) ORDER BY w.kind,t.id",
             params![serde_json::to_string(&q.words)?,serde_json::to_string(&q.hard_words)?,q.need.max(1) as i64,q.hard_words.iter().collect::<HashSet<_>>().len() as i64,self.query_clock.as_str()],
         ).await?;
         let mut selected = Vec::new();
@@ -2129,7 +2131,7 @@ impl Store {
             return Ok(None);
         }
         let mut rows = self.db.query(
-            "WITH words AS (SELECT DISTINCT n.norm,b.record FROM nav_lexemes n JOIN ordered_words w ON w.word=n.id JOIN ordered_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?1)) OR n.norm IN (SELECT value FROM json_each(?2))), candidates AS (SELECT record,count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?1))) hits FROM words WHERE record NOT IN (SELECT value FROM json_each(?3)) GROUP BY record HAVING hits>=?4 AND count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?2)))=?5) SELECT c.record FROM candidates c JOIN record_read_index r ON r.record=c.record WHERE (r.eligible&1)!=0 AND (r.expires='' OR r.expires>?6) ORDER BY hits DESC,c.record DESC LIMIT 1",
+            "WITH words AS (SELECT DISTINCT n.norm,b.record FROM nav_lexemes n JOIN nav_block_words w ON w.word=n.id JOIN nav_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?1)) OR n.norm IN (SELECT value FROM json_each(?2))), candidates AS (SELECT record,count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?1))) hits FROM words WHERE record NOT IN (SELECT value FROM json_each(?3)) GROUP BY record HAVING hits>=?4 AND count(*) FILTER (WHERE norm IN (SELECT value FROM json_each(?2)))=?5) SELECT c.record FROM candidates c JOIN record_read_index r ON r.record=c.record WHERE (r.eligible&1)!=0 AND (r.expires='' OR r.expires>?6) ORDER BY hits DESC,c.record DESC LIMIT 1",
             params![serde_json::to_string(&q.words)?,serde_json::to_string(&q.hard_words)?,serde_json::to_string(excluded)?,q.need.saturating_sub(1).max(1) as i64,q.hard_words.iter().collect::<HashSet<_>>().len() as i64,self.query_clock.as_str()],
         ).await?;
         let record = if let Some(row) = rows.next().await? {
@@ -2145,7 +2147,7 @@ impl Store {
             return Ok(None);
         };
         let mut rows = self.db.query(
-            "WITH hits AS (SELECT w.block,count(DISTINCT n.norm) hits FROM nav_lexemes n JOIN ordered_words w ON w.word=n.id JOIN ordered_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) AND b.record=? GROUP BY w.block) SELECT b.id FROM ordered_blocks b LEFT JOIN hits h ON h.block=b.id WHERE b.record=? ORDER BY coalesce(h.hits,0) DESC,b.id LIMIT 1",
+            "WITH hits AS (SELECT w.block,count(DISTINCT n.norm) hits FROM nav_lexemes n JOIN nav_block_words w ON w.word=n.id JOIN nav_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) AND b.record=? GROUP BY w.block) SELECT o.id FROM nav_blocks b JOIN block_order o ON o.physical=b.id LEFT JOIN hits h ON h.block=b.id WHERE b.record=? ORDER BY coalesce(h.hits,0) DESC,o.id LIMIT 1",
             params![serde_json::to_string(&q.words)?,record.as_str(),record.as_str()],
         ).await?;
         Ok(rows
@@ -2200,7 +2202,7 @@ impl Store {
         if !missing.is_empty() {
             let encoded = serde_json::to_string(&missing)?;
             let mut result = self.db.query(
-                "WITH matches AS (SELECT n.norm,json_group_array(DISTINCT w.block ORDER BY w.block) blocks,json_group_array(DISTINCT b.record) records FROM nav_lexemes n JOIN ordered_words w ON w.word=n.id JOIN ordered_blocks b ON b.id=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) GROUP BY n.norm) SELECT norm,blocks,(SELECT json_group_array(ordinal ORDER BY ordinal) FROM record_read_index WHERE record IN (SELECT value FROM json_each(matches.records))) FROM matches ORDER BY norm",
+                "WITH matches AS (SELECT n.norm,json_group_array(DISTINCT o.id ORDER BY o.id) blocks,json_group_array(DISTINCT b.record) records FROM nav_lexemes n JOIN nav_block_words w ON w.word=n.id JOIN nav_blocks b ON b.id=w.block JOIN block_order o ON o.physical=w.block WHERE n.norm IN (SELECT value FROM json_each(?)) GROUP BY n.norm) SELECT norm,blocks,(SELECT json_group_array(ordinal ORDER BY ordinal) FROM record_read_index WHERE record IN (SELECT value FROM json_each(matches.records))) FROM matches ORDER BY norm",
                 [encoded.clone()],
             ).await?;
             let mut groups = Vec::new();
@@ -2231,7 +2233,7 @@ impl Store {
                 }
             }
             let mut result = self.db.query(
-                "SELECT DISTINCT n.norm,t.kind,t.tree,nr.record FROM nav_lexemes n JOIN ordered_words b ON b.word=n.id JOIN ordered_tree_rows t ON t.block=b.block JOIN ordered_trees nr ON nr.kind=t.kind AND nr.id=t.tree WHERE n.norm IN (SELECT value FROM json_each(?)) ORDER BY n.norm,t.kind,t.tree",
+                "SELECT DISTINCT n.norm,t.kind,o.id,nr.record FROM nav_lexemes n JOIN nav_block_words b ON b.word=n.id JOIN nav_tree_rows t ON t.block=b.block JOIN nav_trees nr ON nr.kind=t.kind AND nr.id=t.tree JOIN tree_order o ON o.kind=t.kind AND o.physical=t.tree WHERE n.norm IN (SELECT value FROM json_each(?)) ORDER BY n.norm,t.kind,o.id",
                 [encoded],
             ).await?;
             while let Some(row) = result.next().await? {

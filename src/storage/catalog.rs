@@ -8,7 +8,8 @@ fn pointer_query(related: bool) -> String {
     } else {
         "SELECT * FROM eligible ORDER BY matched DESC,length,record,start LIMIT 3"
     };
-    // Callers supply the existing deduplicated content words.
+    // Both sides use physical section keys. Selection is by record and
+    // original byte span, so no section ordinal translation is needed.
     let sql = format!(
         "WITH probes AS (SELECT DISTINCT value AS term FROM json_each(?1)),
          hits AS (
@@ -16,13 +17,13 @@ fn pointer_query(related: bool) -> String {
                   sum(CASE WHEN (w.flags&1)=0 THEN 1 ELSE 0 END) AS heading_only,
                   json_group_array(p.term) AS terms
            FROM probes p CROSS JOIN nav_lexemes n ON n.surface=p.term
-           CROSS JOIN ordered_section_words w ON w.word=n.id
+           CROSS JOIN nav_section_words w ON w.word=n.id
            WHERE ?2 OR (w.flags&1)!=0 GROUP BY w.section HAVING count(*)>=?3
          ), eligible AS (
            SELECT s.record,s.data,h.matched,h.heading_only,h.terms,
                   json_extract(CAST(s.data AS TEXT),'$.span.start') AS start,
                   json_extract(CAST(s.data AS TEXT),'$.span.end')-json_extract(CAST(s.data AS TEXT),'$.span.start') AS length
-           FROM hits h JOIN ordered_sections s ON s.id=h.section
+           FROM hits h JOIN nav_sections s ON s.id=h.section
            JOIN record_read_index r ON r.record=s.record
            WHERE (r.eligible&2)!=0 AND (r.expires='' OR r.expires>?4)
              AND length>0 AND (NOT ?2 OR (s.own_nonempty!=0 AND h.heading_only>0))
@@ -530,7 +531,7 @@ mod tests {
             while let Some(row) = rows.next().await.unwrap() {
                 plan.push(row.get::<String>(3).unwrap());
             }
-            eprintln!("related={related}: {plan:?}");
+            assert!(!pointer_query(related).contains("ordered_"), "{plan:?}");
             for seek in [
                 "SEARCH n USING",
                 "SEARCH w USING PRIMARY KEY (word=?)",

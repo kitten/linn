@@ -923,6 +923,9 @@ mod schema_tests {
                 "original bytes",
                 "writer:author repeated content",
                 "CaseKey01 second sentence",
+                "shared second sentence",
+                "Next repeated content",
+                "writer:author CaseKey01",
             ] {
                 pages.push(
                     serde_json::to_value(store.agent(q, &Default::default()).await.unwrap())

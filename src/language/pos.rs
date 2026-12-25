@@ -722,7 +722,7 @@ impl Store {
         for chunk in ids.chunks(256) {
             let sources: Vec<_> = chunk.iter().map(|id| (*id, &self.rows[id].hash)).collect();
             let mut rows = self.db.query(
-                "SELECT p.block,CAST(q.key AS INTEGER),EXISTS(SELECT 1 FROM ordered_pairs l WHERE l.left_key=json_extract(q.value,'$[0]') AND l.right_key=json_extract(q.value,'$[1]') AND l.block=p.block) FROM json_each(?1) s JOIN ordered_pos p ON p.block=json_extract(s.value,'$[0]') AND p.body_hash=json_extract(s.value,'$[1]'),json_each(?2) q WHERE p.identity=?3 AND p.generation=?4 ORDER BY p.block,CAST(q.key AS INTEGER)",
+                "SELECT o.id,CAST(q.key AS INTEGER),EXISTS(SELECT 1 FROM pos_pair_lookup l WHERE l.left_key=json_extract(q.value,'$[0]') AND l.right_key=json_extract(q.value,'$[1]') AND l.block=p.block) FROM json_each(?1) s JOIN block_order o ON o.id=json_extract(s.value,'$[0]') JOIN pos_relations p ON p.block=o.physical AND p.body_hash=json_extract(s.value,'$[1]'),json_each(?2) q WHERE p.identity=?3 AND p.generation=?4 ORDER BY o.id,CAST(q.key AS INTEGER)",
                 libsql::params![serde_json::to_string(&sources)?,keys.clone(),POS_IDENTITY,self.pos_generation().await?],
             ).await?;
             let mut count = 0;
