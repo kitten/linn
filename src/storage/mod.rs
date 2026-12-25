@@ -423,6 +423,13 @@ impl Store {
         };
         let (snapshot, source_version) = Self::source_snapshot(&st.db, rebuilding).await?;
         st.source_version = source_version;
+        // @ref LLP 0008#replication-and-publication
+        // Reconstruction reads every original in validate_rebuild_records.
+        // Opening or repairing the outgoing projections duplicates that work.
+        if rebuilding {
+            snapshot.rollback().await?;
+            return Ok(st);
+        }
         if st.open_catalog().await? {
             timing.mark("record-catalog-open");
             snapshot.rollback().await?;

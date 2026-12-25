@@ -612,6 +612,42 @@ mod schema_tests {
         }
     }
 
+    #[tokio::test]
+    async fn finish_builds_structure_once_per_changed_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("publication.db");
+        let replica = Replica::open(&path).await.unwrap();
+        replica
+            .db
+            .execute_batch(
+                "CREATE TEMP TABLE builds(id INTEGER PRIMARY KEY);
+             CREATE TEMP TRIGGER count_builds AFTER INSERT ON main.projections
+             WHEN new.key='structure' BEGIN INSERT INTO builds VALUES(NULL); END;",
+            )
+            .await
+            .unwrap();
+        for id in ["later", "earlier"] {
+            replica.apply(&item(id), None).await.unwrap();
+            replica.finish().await.unwrap();
+        }
+        replica.finish().await.unwrap();
+        let mut rows = replica
+            .db
+            .query("SELECT count(*) FROM builds", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            2
+        );
+        drop(rows);
+        let store = Store::open(&path).await.unwrap();
+        for id in ["earlier", "later"] {
+            assert!(store.contains_record(id).await.unwrap());
+        }
+        store.integrity().await.unwrap();
+    }
+
     #[test]
     #[ignore = "child process for the grouped staging crash-recovery test"]
     fn grouped_staging_crash_child() {
