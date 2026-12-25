@@ -616,7 +616,7 @@ mod schema_tests {
     async fn sync_remaps_unchanged_annotations_and_matches_a_full_rebuild() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remap.db");
-        let records = ["b", "c", "d", "e"]
+        let records = ["b", "c", "d", "e", "f", "g"]
             .into_iter()
             .map(|id| {
                 serde_json::from_value(serde_json::json!({
@@ -629,7 +629,9 @@ mod schema_tests {
         store.db.execute_batch(
             "UPDATE pos_relations SET identity='stale' WHERE record='c';
              UPDATE pos_relations SET body_hash='different' WHERE record='d';
-             UPDATE pos_relations SET data=CAST(json_set(CAST(data AS TEXT),'$[0][0]',999) AS BLOB) WHERE record='e';"
+             UPDATE pos_relations SET data=CAST(json_set(CAST(data AS TEXT),'$[0][0]',999) AS BLOB) WHERE record='e';
+             UPDATE pos_relations SET data=CAST('{}' AS BLOB) WHERE record='f';
+             UPDATE pos_relations SET data='{}' WHERE record='g';"
         ).await.unwrap();
         let earlier = item("a");
         store
@@ -637,8 +639,8 @@ mod schema_tests {
             .insert("a".into(), earlier.validate(None).unwrap().unwrap());
         store.make_rows();
         let saved = store.sync_annotations().await.unwrap();
-        assert_eq!(saved.len(), 2);
-        assert!(saved.contains_key(&2) && saved.contains_key(&5));
+        assert_eq!(saved.len(), 3);
+        assert!(saved.contains_key(&2) && saved.contains_key(&5) && saved.contains_key(&6));
         drop(store);
 
         async fn snapshot(

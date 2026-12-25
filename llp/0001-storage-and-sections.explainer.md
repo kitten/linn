@@ -671,7 +671,9 @@ or startup materialization is needed. During ordinary replica publication,
 carry compatible annotation bytes across section replacement inside the write
 transaction. Match record ID, body hash, annotation identity and exact block
 span before remapping to the new block ID. Check every source unit boundary
-again before reuse and repopulate pair postings under the new ID. Discard the
+again before reuse and repopulate pair postings under the new ID. If a carried
+annotation has the wrong storage type or cannot be decoded, regenerate it from
+the original bytes. Propagate database errors and original validation failures. Discard the
 temporary mapping with the publication. Explicit rebuild and legacy pending
 recovery recompute annotations. Forget need not retag surviving documents.
 Normal open neither tags the corpus nor loads a global POS map. Candidate reads

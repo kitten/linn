@@ -335,7 +335,8 @@ impl Store {
             .query(
                 "SELECT s.record,s.start,s.end,p.body_hash,p.data FROM pos_relations p
              JOIN sections s ON s.id=p.block AND s.record=p.record
-             WHERE p.identity=? AND s.start IS NOT NULL AND s.end IS NOT NULL",
+             WHERE p.identity=? AND typeof(p.data)='blob'
+               AND s.start IS NOT NULL AND s.end IS NOT NULL",
                 [POS_IDENTITY],
             )
             .await?;
@@ -383,9 +384,17 @@ impl Store {
                     .transpose()?
             };
             if let Some(data) = previous {
-                let annotations: Vec<(usize, usize, Vec<NominalRelation>)> =
-                    serde_json::from_slice(&data)?;
-                if annotations.len() == source_units.len()
+                // Replaced rows are optional derived inputs. An unreadable
+                // annotation must not prevent publication of a valid original.
+                let decoded =
+                    serde_json::from_slice::<Vec<(usize, usize, Vec<NominalRelation>)>>(&data);
+                let annotations = if saved.is_some() {
+                    decoded.ok()
+                } else {
+                    Some(decoded?)
+                };
+                if let Some(annotations) = annotations
+                    && annotations.len() == source_units.len()
                     && annotations
                         .iter()
                         .zip(&source_units)
