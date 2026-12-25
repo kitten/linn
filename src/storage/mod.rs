@@ -2584,12 +2584,16 @@ impl Store {
             HashMap::new()
         };
         if additions.is_none() {
+            // Rebuild stem while its content is empty. Deleting documents
+            // alone can leave corrupt segments or incorrect token totals.
             // Parent delete triggers cannot reach orphaned physical keys.
             tx.execute_batch(
                 "DELETE FROM projections WHERE key='record-headers-v1';
                 INSERT INTO fts(fts) VALUES('delete-all');
                 DELETE FROM sections; DELETE FROM block_order;
-                DELETE FROM vectors; DELETE FROM stem; DELETE FROM pos_pair_lookup;",
+                DELETE FROM vectors; DELETE FROM stem;
+                INSERT INTO stem(stem) VALUES('rebuild');
+                DELETE FROM pos_pair_lookup;",
             )
             .await?;
         }

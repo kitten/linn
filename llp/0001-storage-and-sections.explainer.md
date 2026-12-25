@@ -590,10 +590,13 @@ the external FTS index before deleting sections, avoiding a second deletion
 of missing postings. Normal erasure retains synchronous secure deletion.
 Version 23 removes the six version 22 triggers on FTS5 shadow tables because
 defensive SQLite connections reject schemas containing them. Before retaining
-a lexical publication, check exact postings and column sizes against sections
-with FTS5 rank-1 integrity checking, and compare stem source text to sections.
+a lexical publication, check postings and column sizes for both the exact
+and stem indexes with FTS5 rank-1 integrity checking. Compare the stored
+stem source text to sections as well.
 Check at most once under the writer lock, even across duplicate staging pages.
-Missing or changed rows require full reconstruction. Propagate storage errors.
+Missing or changed rows require full reconstruction. Reset the stem index
+with FTS5 rebuild after clearing its content to discard stale segments and
+column totals. Propagate other storage errors without consuming staging.
 A resident replica may reuse its own successful lexical publication while
 SQLite data_version and its connection change count still match. Advance the
 local count only across known staging inserts. Check the publication markers

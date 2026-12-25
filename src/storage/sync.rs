@@ -192,18 +192,18 @@ impl Additions {
         // FTS5 compares content, positions and per-column token counts.
         // Only a reported index mismatch authorizes reconstruction. Propagate
         // I/O, locking and other faults to the publication owner for rollback.
-        match db
-            .execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)", ())
-            .await
-        {
-            Ok(_) => Ok(true),
-            Err(libsql::Error::SqliteFailure(code, _))
-                if code & 255 == libsql::ffi::SQLITE_CORRUPT =>
-            {
-                Ok(false)
+        for (_, check) in super::integrity::LEXICAL_CHECKS {
+            match db.execute(check, ()).await {
+                Ok(_) => {}
+                Err(libsql::Error::SqliteFailure(code, _))
+                    if code & 255 == libsql::ffi::SQLITE_CORRUPT =>
+                {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => Err(error.into()),
         }
+        Ok(true)
     }
 }
 
@@ -1491,11 +1491,61 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn failed_stem_check_preserves_staging_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Replica::open(&dir.path().join("check.db")).await.unwrap();
+        r.apply(&item("a"), None).await.unwrap();
+        r.finish().await.unwrap();
+        r.apply(&item("b"), None).await.unwrap();
+        let r = Replica::open(&r.path).await.unwrap();
+        // Shadow just the FTS command, leaving the real stem_content intact.
+        r.db.execute_batch(
+            "CREATE TEMP TABLE stem(stem,rank);
+            CREATE TEMP TRIGGER fail_check BEFORE INSERT ON stem BEGIN
+                SELECT RAISE(ABORT,'injected stem check failure');
+            END;",
+        )
+        .await
+        .unwrap();
+        assert!(
+            r.finish()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("injected stem check failure")
+        );
+        let mut rows =
+            r.db.query("SELECT id FROM sync_incoming", ())
+                .await
+                .unwrap();
+        assert_eq!(
+            rows.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            "b"
+        );
+        drop(rows);
+        r.db.execute_batch("DROP TABLE temp.stem").await.unwrap();
+        r.finish().await.unwrap();
+        Store::open(&r.path)
+            .await
+            .unwrap()
+            .integrity()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn damaged_lexical_rows_and_validity_require_reconstruction() {
         for damage in [
             "INSERT INTO fts(fts,rowid,heading,body,parts) SELECT 'delete',id,heading,body,parts FROM sections WHERE id=1",
             "INSERT INTO fts(fts) VALUES('delete-all'); INSERT INTO fts(rowid,heading,body,parts) SELECT id,heading,'Replaced words.',parts FROM sections",
             "UPDATE fts_docsize SET sz=x'000100' WHERE id=1",
+            "UPDATE stem_docsize SET sz=x'00' WHERE id=1",
+            "UPDATE stem_data SET block=zeroblob(length(block)) WHERE id>10",
             "DELETE FROM stem WHERE rowid=1",
             "UPDATE stem SET text='wrong' WHERE rowid=1",
             r#"UPDATE projections SET value=CAST('{"closed":["b"],"superseded":[]}' AS BLOB) WHERE key='validity'"#,

@@ -113,20 +113,30 @@ impl Store {
         check_pos(&snapshot).await?;
         self.check_pos_evidence().await?;
         self.check_fallback_coverage().await?;
-        self.db
-            .execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)", ())
-            .await
-            .map_err(|e| Error::Invalid(format!("exact index integrity: {e}")))?;
         if !lexical_coverage(&snapshot).await? {
             return Err(mismatch("lexical posting"));
         }
-        self.db
-            .execute("INSERT INTO stem(stem) VALUES('integrity-check')", ())
-            .await?;
+        for (name, check) in LEXICAL_CHECKS {
+            snapshot
+                .execute(check, ())
+                .await
+                .map_err(|e| Error::Invalid(format!("{name} index integrity: {e}")))?;
+        }
         snapshot.rollback().await?;
         Ok(())
     }
 }
+
+pub(super) const LEXICAL_CHECKS: [(&str, &str); 2] = [
+    (
+        "exact",
+        "INSERT INTO fts(fts,rank) VALUES('integrity-check',1)",
+    ),
+    (
+        "stem",
+        "INSERT INTO stem(stem,rank) VALUES('integrity-check',1)",
+    ),
+];
 
 // FTS5 shadow tables must not have persistent triggers. Check retained rows
 // once under the publication lock before extending an otherwise valid base.
