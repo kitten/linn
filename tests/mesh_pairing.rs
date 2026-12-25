@@ -54,6 +54,7 @@ impl Fixture {
             .env("HOME", self.root.path())
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_DATA_HOME", self.root.path().join("data"))
+            .env("LINN_SYNC_TIMINGS", "1")
             .stdin(Stdio::from(slave))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -900,6 +901,48 @@ fn enrolled_help_hides_pair_and_copied_store_hint_is_contextual() {
     assert!(ordinary.get("reachability").is_none());
     let checked = fixture.ok(&["sync:status", "--check", "--json"], None);
     assert!(checked["reachability"].is_object());
+}
+
+#[test]
+#[ignore = "requires an explicitly configured Worker"]
+fn accepted_interactive_sync_prints_one_timing_and_no_manual_start_hint() {
+    let service = std::env::var("LINN_RELAY_TEST_URL").unwrap();
+    let source = Fixture::new();
+    let destination = Fixture::new();
+    let added = source.ok(
+        &["add", "-", "--unscoped", "--json"],
+        Some("Interactive sync fixture."),
+    );
+    let invitation = source.ok(
+        &[
+            "sync:pair",
+            "-y",
+            "--service",
+            service.trim_end_matches('/'),
+            "--json",
+        ],
+        None,
+    );
+    let output = destination.prompt_command(
+        &[
+            "sync:pair",
+            "-y",
+            "--join",
+            invitation["token"].as_str().unwrap(),
+        ],
+        b"Start the first sync now? [Y/n] ",
+        "y",
+    );
+    let out = String::from_utf8_lossy(&output.stdout);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{out} {err}");
+    assert_eq!(err.matches("linn sync timing:").count(), 1, "{err}");
+    assert!(!out.contains("to exchange records and deletions"), "{out}");
+    assert_eq!(out.matches("Sync complete").count(), 1, "{out}");
+    assert_eq!(
+        destination.ok(&["show", added["record"].as_str().unwrap(), "--json"], None)["text"],
+        "Interactive sync fixture."
+    );
 }
 
 #[test]
