@@ -981,6 +981,8 @@ and structural postings, including those whose canonical IDs shift. Optimize
 secure-delete segments before commit. Gaps, erasure, legacy recovery,
 incompatible markers and explicit rebuild take the full construction path.
 Full reconstruction clears physical mappings and orphaned rows explicitly.
+Regenerate headers from original envelopes even when their marker survives.
+Check header coverage, owner, byte length and body hash against originals.
 Check mapping coverage, relative canonical order and first surface occurrences
 during `index:check`, permitting gaps left by local erasure.
 Preserve first-occurrence surface order, lifecycle eligibility (including

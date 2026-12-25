@@ -1077,6 +1077,8 @@ mod schema_tests {
         }
         replica.finish().await.unwrap();
         for damage in [
+            "DELETE FROM record_headers",
+            "UPDATE record_headers SET body_hash='wrong' WHERE record='b'",
             "UPDATE block_order SET physical=999 WHERE id=1",
             "UPDATE block_order SET id=3 WHERE id=1",
             "INSERT INTO block_order VALUES(777,777)",

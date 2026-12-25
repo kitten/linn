@@ -2540,7 +2540,8 @@ impl Store {
         if additions.is_none() {
             // Parent delete triggers cannot reach orphaned physical keys.
             tx.execute_batch(
-                "DELETE FROM sections; DELETE FROM block_order;
+                "DELETE FROM projections WHERE key='record-headers-v1';
+                DELETE FROM sections; DELETE FROM block_order;
                 DELETE FROM vectors; DELETE FROM stem; DELETE FROM pos_pair_lookup;",
             )
             .await?;
@@ -3501,6 +3502,20 @@ impl Store {
             return Err(Error::Invalid(
                 "block/vector index coverage mismatch".into(),
             ));
+        }
+        drop(rows);
+        let mut rows = snapshot
+            .query(
+                "SELECT (SELECT count(*) FROM record_headers)!=(SELECT count(*) FROM records)
+             OR EXISTS(SELECT 1 FROM records r LEFT JOIN record_headers h ON h.record=r.id
+                WHERE h.record IS NULL OR h.body_hash IS NOT r.body_hash
+                   OR h.body_bytes IS NOT length(r.body) OR h.data IS NULL
+                   OR json_extract(CAST(h.data AS TEXT),'$.id') IS NOT r.id)",
+                (),
+            )
+            .await?;
+        if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
+            return Err(Error::Invalid("record header coverage mismatch".into()));
         }
         drop(rows);
         // Local forget can leave gaps, but never changes the relative order.
