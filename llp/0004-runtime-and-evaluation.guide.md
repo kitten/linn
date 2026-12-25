@@ -280,8 +280,9 @@ linn add -      [--label <text>] [--unscoped] [--parent <ref>] [--stale-after <t
     An argument cannot carry a literal NUL. For legacy IDs only, accept
     `add:forget --id-json '"a\u0000b"'` to select the exact ID. Require
     a JSON string containing a NUL. Ordinary references remain literal.
-    Print a forgotten ID containing control characters as a quoted JSON
-    string in both human and plain confirmations.
+    Print record IDs containing control characters as quoted JSON strings
+    in human and plain lists and write confirmations. JSON output retains
+    the exact identifier as a string.
 
 ### Write-time hygiene warnings
 

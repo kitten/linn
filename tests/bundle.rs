@@ -236,6 +236,23 @@ async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
                 .success()
         );
     }
+    let listing = cli(&db, &["list"], None);
+    assert!(listing.status.success(), "{listing:?}");
+    assert!(!listing.stdout.contains(&0));
+    assert!(
+        String::from_utf8(listing.stdout)
+            .unwrap()
+            .contains(r#""a\u0000b""#)
+    );
+    let json_listing = cli(&db, &["list", "--json"], None);
+    let listing: serde_json::Value = serde_json::from_slice(&json_listing.stdout).unwrap();
+    assert!(
+        listing["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["record"] == "a\0b")
+    );
     let plain = cli(&db, &["add:forget", "--id-json", r#""\u0000""#], None);
     assert!(plain.status.success(), "{plain:?}");
     assert_eq!(plain.stdout, b"Forgotten: \"\\u0000\"\n");

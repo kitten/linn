@@ -614,6 +614,23 @@ pub async fn run() -> Result<i32> {
     }
     render(reply.value, args.json, closing)
 }
+fn display_record_id(id: String) -> Result<String> {
+    if !id.chars().any(char::is_control) {
+        return Ok(id);
+    }
+    // JSON leaves DEL and C1 controls unescaped. Keep the quoted ID safe
+    // to print and round-trippable as a JSON string.
+    let mut quoted = String::new();
+    for ch in serde_json::to_string(&id)?.chars() {
+        if ch.is_control() {
+            quoted.push_str(&format!("\\u{:04x}", ch as u32));
+        } else {
+            quoted.push(ch);
+        }
+    }
+    Ok(quoted)
+}
+
 fn render(value: crate::application::Value, json_output: bool, closing: bool) -> Result<i32> {
     use crate::application::Value;
     let style = presentation::current().out;
@@ -729,9 +746,10 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                         &r.created
                     };
                     let author = list_author_suffix(r.writer.as_deref(), local_writer.as_deref());
+                    let id = display_record_id(r.record)?;
                     let metadata = format!(
                         "{}  {}  created: {}  expires: {}{}",
-                        r.record,
+                        id,
                         r.kind,
                         created,
                         r.stale_after.as_deref().unwrap_or("never"),
@@ -749,7 +767,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                             created,
                             r.stale_after.as_deref().unwrap_or("never"),
                             author,
-                            style.quiet(&format!("Record ({})", r.record))
+                            style.quiet(&format!("Record ({id})"))
                         );
                     } else {
                         println!("{metadata}\n  {label}");
@@ -767,10 +785,10 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
             }
             return Ok(if empty { 1 } else { 0 });
         }
+        Value::Added(id) if json_output => println!("{}", json!({"record":id})),
         Value::Added(id) => {
-            if json_output {
-                println!("{}", json!({"record":id}));
-            } else if closing && style.0 {
+            let id = display_record_id(id)?;
+            if closing && style.0 {
                 println!(
                     "{} {}",
                     style.success("Closed."),
@@ -786,15 +804,10 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                 println!("{id}");
             }
         }
+        Value::Forgotten(id) if json_output => println!("{}", json!({"forgotten":id})),
         Value::Forgotten(id) => {
-            let id = if !json_output && id.chars().any(char::is_control) {
-                serde_json::to_string(&id)?
-            } else {
-                id
-            };
-            if json_output {
-                println!("{}", json!({"forgotten":id}));
-            } else if style.0 {
+            let id = display_record_id(id)?;
+            if style.0 {
                 println!(
                     "{} {}",
                     style.success("Forgotten"),
@@ -1002,6 +1015,14 @@ pub fn report_error(error: &crate::error::Error) {
 #[cfg(test)]
 mod help_context_tests {
     use super::root_help;
+    #[test]
+    fn displayed_control_ids_round_trip_without_terminal_controls() {
+        let id = "a\0b\n\u{7f}\u{9b}\\\"";
+        let shown = super::display_record_id(id.into()).unwrap();
+        assert!(!shown.chars().any(char::is_control));
+        assert_eq!(serde_json::from_str::<String>(&shown).unwrap(), id);
+    }
+
     #[test]
     fn list_authors_are_inline_and_only_current_git_writer_is_omitted() {
         assert_eq!(
