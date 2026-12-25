@@ -950,8 +950,8 @@ impl Store {
                 previous.push((row.get::<i64>(0)?, row.get::<String>(1)?));
             }
         } else {
-            tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_sections; DELETE FROM nav_blocks; DELETE FROM nav_lexemes; DELETE FROM nav_surface; DELETE FROM nav_links;").await?;
-            tx.execute_batch("DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;")
+            tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_sections; DELETE FROM section_order; DELETE FROM nav_blocks; DELETE FROM nav_lexemes; DELETE FROM nav_surface; DELETE FROM surface_first; DELETE FROM nav_links;").await?;
+            tx.execute_batch("DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts; DELETE FROM fallback_order;")
                 .await?;
         }
         let mut lexemes: HashMap<&str, i64> =
@@ -2537,7 +2537,12 @@ impl Store {
             HashMap::new()
         };
         if additions.is_none() {
-            tx.execute("DELETE FROM sections", ()).await?;
+            // Parent delete triggers cannot reach orphaned physical keys.
+            tx.execute_batch(
+                "DELETE FROM sections; DELETE FROM block_order;
+                DELETE FROM vectors; DELETE FROM stem; DELETE FROM pos_pair_lookup;",
+            )
+            .await?;
         }
 
         tx.execute(
@@ -3495,6 +3500,32 @@ impl Store {
             return Err(Error::Invalid(
                 "block/vector index coverage mismatch".into(),
             ));
+        }
+        drop(rows);
+        // Local forget can leave gaps, but never changes the relative order.
+        let mut rows = snapshot.query(
+            "SELECT EXISTS(SELECT 1 FROM (
+                SELECT o.id,lag(o.id,1,0) OVER (ORDER BY s.record,s.start,s.id) AS prev
+                FROM sections s JOIN block_order o ON o.physical=s.id
+             ) WHERE id<=prev)
+             OR (SELECT count(*) FROM section_order)!=(SELECT count(*) FROM nav_sections)
+             OR EXISTS(SELECT 1 FROM (
+                SELECT o.id,lag(o.id,1,-1) OVER (ORDER BY n.record,n.ordinal) AS prev
+                FROM nav_sections n LEFT JOIN section_order o ON o.physical=n.id
+             ) WHERE id IS NULL OR id<=prev)
+             OR (SELECT count(*) FROM tree_order)!=(SELECT count(*) FROM nav_trees)
+             OR EXISTS(SELECT 1 FROM (
+                SELECT o.id,lag(o.id,1,-1) OVER (PARTITION BY n.kind ORDER BY n.record,n.id) AS prev
+                FROM nav_trees n LEFT JOIN tree_order o ON o.kind=n.kind AND o.physical=n.id
+             ) WHERE id IS NULL OR id<=prev)
+             OR (SELECT count(*) FROM surface_first)!=(SELECT count(*) FROM nav_surface)
+             OR EXISTS(SELECT 1 FROM nav_surface s LEFT JOIN surface_first f ON f.word=s.word
+                LEFT JOIN block_order o ON o.physical=f.block
+                WHERE o.id IS NULL OR o.id IS NOT (SELECT min(block) FROM ordered_words WHERE word=s.word))",
+            (),
+        ).await?;
+        if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
+            return Err(Error::Invalid("canonical index order mismatch".into()));
         }
         drop(rows);
         self.db

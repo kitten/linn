@@ -976,6 +976,9 @@ embeddings, headers, basenames, per-record totals, lexeme keys, annotations
 and structural postings, including those whose canonical IDs shift. Optimize
 secure-delete segments before commit. Gaps, erasure, legacy recovery,
 incompatible markers and explicit rebuild take the full construction path.
+Full reconstruction clears physical mappings and orphaned rows explicitly.
+Check mapping coverage, relative canonical order and first surface occurrences
+during `index:check`, permitting gaps left by local erasure.
 Preserve first-occurrence surface order, lifecycle eligibility (including
 earlier targets), expiry totals, trees, links and global fallback projections.
 If the base is unavailable, reconstruct all derived rows together. Recomputing

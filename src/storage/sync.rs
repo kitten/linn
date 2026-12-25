@@ -1060,6 +1060,37 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn rebuild_discards_orphans_and_repairs_permuted_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orphan.db");
+        let replica = Replica::open(&path).await.unwrap();
+        for id in ["a", "b"] {
+            replica.apply(&item(id), None).await.unwrap();
+        }
+        replica.finish().await.unwrap();
+        for damage in [
+            "UPDATE block_order SET physical=999 WHERE id=1",
+            "UPDATE block_order SET id=3 WHERE id=1",
+            "INSERT INTO block_order VALUES(777,777)",
+            "INSERT INTO section_order VALUES(777,777)",
+            "INSERT INTO tree_order VALUES(0,777,777)",
+            "INSERT INTO surface_first VALUES(777,777)",
+            "INSERT INTO vectors SELECT 777,record,emb FROM vectors WHERE id=1",
+        ] {
+            replica.db.execute(damage, ()).await.unwrap();
+            assert!(
+                Store::open(&path).await.unwrap().integrity().await.is_err(),
+                "{damage}"
+            );
+            replica.rebuild().await.unwrap();
+            Store::open(&path).await.unwrap().integrity().await.unwrap();
+        }
+        replica.apply(&item("aa"), None).await.unwrap();
+        replica.finish().await.unwrap();
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn missing_base_rebuilds_lifecycle_and_trees_together() {
         for relationship in [
             serde_json::json!({"parent":"target"}),
