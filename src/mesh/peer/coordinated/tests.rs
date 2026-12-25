@@ -859,6 +859,7 @@ struct Bulk {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PipelineProbeKind {
+    SharedBulk,
     Prefetch,
     SparseFlush,
     CommitOverlap,
@@ -896,6 +897,21 @@ impl PipelineProbe {
             prefetched: AtomicBool::new(false),
         })
     }
+}
+#[tokio::test]
+#[ignore = "requires native loopback UDP"]
+async fn native_pipeline_downloads_each_shared_original_once_across_three_pages() {
+    let probe = PipelineProbe::new(PipelineProbeKind::SharedBulk);
+    run_scenario(Scenario {
+        bulk: Some(Bulk {
+            count: 555,
+            bytes: 512,
+        }),
+        pipeline: Some(probe.clone()),
+        ..Scenario::devices(3)
+    })
+    .await;
+    assert_eq!(probe.gets.load(Ordering::Acquire), 555);
 }
 #[tokio::test]
 #[ignore = "requires native loopback UDP"]
@@ -1366,7 +1382,10 @@ async fn run_scenario(scenario: Scenario) -> serde_json::Value {
             };
             seeded.insert(shared.id.clone(), shared);
         }
-        if index == 0
+        let shared = pipeline
+            .as_ref()
+            .is_some_and(|p| p.kind == PipelineProbeKind::SharedBulk);
+        if (index == 0) != shared
             && let Some(bulk) = bulk
         {
             for number in 0..bulk.count {
@@ -1524,6 +1543,9 @@ async fn run_scenario(scenario: Scenario) -> serde_json::Value {
                         entries: entries.iter().map(|entry| sized(&data.lock().unwrap()[&entry.id])).collect(), done: true,
                     }),
                     Step::Get { peer: requesting, id, .. } => {
+                        if shared && requesting == root_id && id.starts_with("bulk-") {
+                            probe.as_ref().unwrap().gets.fetch_add(1, Ordering::AcqRel);
+                        }
                         if index == 0 && requesting == receiver_id && id.starts_with("bulk-")
                             && let Some(probe) = &probe {
                             let gets = probe.gets.fetch_add(1, Ordering::AcqRel) + 1;
