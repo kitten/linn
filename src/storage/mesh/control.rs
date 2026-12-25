@@ -184,10 +184,25 @@ impl Replica {
         id: &str,
         hash: Option<&str>,
     ) -> Result<()> {
+        // @ref LLP 0008#replication-and-publication
+        // A chunk of a published original must not flush another transfer's batch.
+        // A staged replacement (including a tombstone) must settle before delivery.
+        let needs_finish = {
+            let tx = self.transaction(TransactionBehavior::Deferred).await?;
+            let mut rows = tx.query(
+                "SELECT EXISTS(SELECT 1 FROM sync_incoming WHERE id=?)
+                     OR EXISTS(SELECT 1 FROM sync_state WHERE key IN ('pending','erase-checkpoint'))",
+                [id],
+            ).await?;
+            rows.next().await?.unwrap().get::<i64>(0)? != 0
+        };
+        if needs_finish {
+            self.finish().await.map_err(Kind::publication)?;
+        }
         self.mesh_authorize(peer).await?;
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
         let mut rows = match hash {
-            Some(hash) => tx.query("SELECT 1 FROM records WHERE id=? AND envelope_hash=? AND NOT EXISTS(SELECT 1 FROM tombstones WHERE id=?)", params![id, hash, id]).await?,
+            Some(hash) => tx.query("SELECT 1 FROM records WHERE id=? AND envelope_hash=? AND NOT EXISTS(SELECT 1 FROM tombstones WHERE id=?) AND NOT EXISTS(SELECT 1 FROM sync_incoming WHERE id=?)", params![id, hash, id, id]).await?,
             None => tx.query("SELECT 1 FROM tombstones WHERE id=?", [id]).await?,
         };
         if rows.next().await?.is_none() {
@@ -663,6 +678,80 @@ mod tests {
             .await
             .unwrap();
         (root, replica)
+    }
+
+    #[tokio::test]
+    async fn chunk_delivery_leaves_unrelated_staging_until_finish_and_rechecks_deletions() {
+        use crate::storage::{record::hash, sync::Item};
+        let (_root, replica) = replica().await;
+        for event in &vectors()[..3] {
+            replica.mesh_accept(event).await.unwrap();
+        }
+        let state = replica.mesh_membership(None).await.unwrap().unwrap();
+        replica.mesh_enable(&state.head).await.unwrap();
+        let peer = endpoint(&SecretKey::from_bytes(&[2; 32]));
+        let item = |id: &str| {
+            let envelope = serde_json::json!({"id":id,"body":"text"}).to_string();
+            Item {
+                id: id.into(),
+                envelope_hash: Some(hash(envelope.as_bytes())),
+                body_hash: Some(hash(b"text")),
+                envelope: Some(envelope),
+            }
+        };
+        let source = item("source");
+        let digest = source.envelope_hash.as_deref();
+        replica.apply(&source, None).await.unwrap();
+        replica
+            .mesh_authorize_chunk(&peer, "source", digest)
+            .await
+            .unwrap();
+        replica.apply(&item("incoming"), None).await.unwrap();
+        for _ in 0..3 {
+            replica
+                .mesh_authorize_chunk(&peer, "source", digest)
+                .await
+                .unwrap();
+        }
+        let mut rows = replica
+            .db
+            .query("SELECT id FROM sync_incoming", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            "incoming"
+        );
+        drop(rows);
+        let deletion = Item {
+            id: "source".into(),
+            envelope: None,
+            envelope_hash: None,
+            body_hash: None,
+        };
+        replica.apply(&deletion, None).await.unwrap();
+        assert!(
+            replica
+                .mesh_authorize_chunk(&peer, "source", digest)
+                .await
+                .is_err()
+        );
+        replica
+            .mesh_authorize_chunk(&peer, "source", None)
+            .await
+            .unwrap();
+        replica.mesh_disable().await.unwrap();
+        assert!(
+            replica
+                .mesh_authorize_chunk(&peer, "source", None)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

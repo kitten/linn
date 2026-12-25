@@ -2285,6 +2285,12 @@ rebuilding the whole store for each input page. Additional working memory for
 pending groups and staging is bounded; durable accepted originals awaiting publication remain
 uncapped like other original history.
 
+An outgoing chunk of a published item does not flush unrelated incoming groups.
+If that ID is staged or a legacy pending or erasure marker needs recovery,
+finish first. Recheck peer authority and the published item before lending the
+chunk lease, rejecting superseded originals. Explicit Finish still drains all
+accepted staging at the ordinary boundaries.
+
 Finish moves staged originals and tombstones, builds all derived indexes and
 clears staging in one checked immediate transaction. After schema and source
 snapshot checks, reconstruct directly from the authoritative envelopes, skipping

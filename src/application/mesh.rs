@@ -202,7 +202,6 @@ impl Application {
                 if peer != job.run.initiator {
                     replica.mesh_authorize(&job.run.initiator).await?;
                 }
-                replica.finish().await.map_err(Kind::publication)?;
                 replica
                     .mesh_authorize_chunk(&peer, &id, hash.as_deref())
                     .await?;
