@@ -978,7 +978,8 @@ impl Store {
         } else {
             tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_sections; DELETE FROM nav_blocks; DELETE FROM nav_lexemes; DELETE FROM nav_surface; DELETE FROM nav_links;").await?;
         }
-        tx.execute_batch("DELETE FROM nav_tree_rows; DELETE FROM nav_trees; DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;").await?;
+        tx.execute_batch("DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;")
+            .await?;
         let mut lexemes: HashMap<&str, i64> =
             previous.iter().map(|(id, s)| (s.as_str(), *id)).collect();
         let existing = previous.len() as i64;
@@ -1092,23 +1093,51 @@ impl Store {
                 word.reset();
             }
         }
-        tx.execute_batch("DELETE FROM section_order;
-            INSERT INTO section_order SELECT row_number() OVER (ORDER BY record,ordinal)-1,id FROM nav_sections;").await?;
+        tx.execute_batch("WITH wanted(id,physical) AS MATERIALIZED (
+              SELECT row_number() OVER (ORDER BY record,ordinal)-1,id FROM nav_sections)
+            INSERT OR REPLACE INTO section_order SELECT * FROM wanted EXCEPT SELECT * FROM section_order;").await?;
+        // Additions can retire earlier trees but cannot revive an immutable
+        // superseded record. Keep the entire membership of all other trees.
+        if let Some(delta) = additions {
+            for id in &delta.ids {
+                let r = &self.records[id];
+                if r.state == "accepted"
+                    && let Some(target) = r.close.as_ref().map(|c| &c.target).or(r.parent.as_ref())
+                {
+                    tx.execute("DELETE FROM nav_trees WHERE record=?", [target.as_str()])
+                        .await?;
+                }
+            }
+        } else {
+            tx.execute_batch(
+                "DELETE FROM nav_tree_rows; DELETE FROM nav_trees; DELETE FROM tree_order;",
+            )
+            .await?;
+        }
+        let mut next = tx
+            .query("SELECT coalesce(max(id)+1,0) FROM nav_trees", ())
+            .await?;
+        let first_tree = next.next().await?.unwrap().get::<i64>(0)?;
+        drop(next);
         let tree = tx.prepare("INSERT INTO nav_trees VALUES(?,?,?)").await?;
         let row = tx
             .prepare("INSERT INTO nav_tree_rows VALUES(?,?,?)")
             .await?;
         for (kind, trees) in [(0i64, &self.direct), (1, &self.deep)] {
             for (&id, t) in trees {
-                tree.execute(params![kind, id as i64, t.record.as_str()])
+                tree.execute(params![kind, first_tree + id as i64, t.record.as_str()])
                     .await?;
                 tree.reset();
                 for &sid in &t.rows {
-                    row.execute(params![kind, id as i64, sid as i64]).await?;
+                    row.execute(params![kind, first_tree + id as i64, physical[&sid]])
+                        .await?;
                     row.reset();
                 }
             }
         }
+        tx.execute_batch("WITH wanted(kind,id,physical) AS MATERIALIZED (
+              SELECT kind,row_number() OVER (PARTITION BY kind ORDER BY record,id)-1,id FROM nav_trees)
+            INSERT OR REPLACE INTO tree_order SELECT * FROM wanted EXCEPT SELECT * FROM tree_order;").await?;
         let link = tx
             .prepare("INSERT INTO nav_links VALUES(?,?) ON CONFLICT(source,target) DO NOTHING")
             .await?;
@@ -1883,7 +1912,10 @@ impl Store {
         if self.structure_lazy {
             let mut rows = self
                 .db
-                .query("SELECT kind,id,record FROM nav_trees ORDER BY kind,id", ())
+                .query(
+                    "SELECT kind,id,record FROM ordered_trees ORDER BY kind,id",
+                    (),
+                )
                 .await?;
             while let Some(row) = rows.next().await? {
                 let kind = row.get::<i64>(0)?;
@@ -2017,7 +2049,7 @@ impl Store {
                    OR n.norm IN (SELECT value FROM json_each(?2))
             ), matches AS (
                 SELECT t.kind,t.tree,w.block,w.norm FROM words w
-                JOIN nav_tree_rows t ON t.block=w.block
+                JOIN ordered_tree_rows t ON t.block=w.block
             ), tree_words AS (
                 SELECT DISTINCT kind,tree,norm FROM matches
             ), qualified AS (
@@ -2036,7 +2068,7 @@ impl Store {
                 FROM block_counts b JOIN qualified q ON q.kind=b.kind AND q.tree=b.tree
             )
             SELECT w.kind,w.tree,n.record,w.words,w.block,w.block_words
-            FROM winners w JOIN nav_trees n ON n.kind=w.kind AND n.id=w.tree
+            FROM winners w JOIN ordered_trees n ON n.kind=w.kind AND n.id=w.tree
             JOIN record_read_index r ON r.record=n.record
             WHERE choice=1 AND (r.eligible&2)!=0 AND (r.expires='' OR r.expires>?5) ORDER BY w.kind,w.tree",
             params![serde_json::to_string(&q.words)?,serde_json::to_string(&q.hard_words)?,q.need.max(1) as i64,q.hard_words.iter().collect::<HashSet<_>>().len() as i64,self.query_clock.as_str()],
@@ -2190,7 +2222,7 @@ impl Store {
                 }
             }
             let mut result = self.db.query(
-                "SELECT DISTINCT n.norm,t.kind,t.tree,nr.record FROM nav_lexemes n JOIN ordered_words b ON b.word=n.id JOIN nav_tree_rows t ON t.block=b.block JOIN nav_trees nr ON nr.kind=t.kind AND nr.id=t.tree WHERE n.norm IN (SELECT value FROM json_each(?)) ORDER BY n.norm,t.kind,t.tree",
+                "SELECT DISTINCT n.norm,t.kind,t.tree,nr.record FROM nav_lexemes n JOIN ordered_words b ON b.word=n.id JOIN ordered_tree_rows t ON t.block=b.block JOIN ordered_trees nr ON nr.kind=t.kind AND nr.id=t.tree WHERE n.norm IN (SELECT value FROM json_each(?)) ORDER BY n.norm,t.kind,t.tree",
                 [encoded],
             ).await?;
             while let Some(row) = result.next().await? {
@@ -2236,7 +2268,7 @@ impl Store {
         }
         if !requested.is_empty() {
             let mut result = self.db.query(
-                "SELECT t.kind,t.tree,t.block FROM json_each(?) q JOIN nav_tree_rows t ON t.kind=json_extract(q.value,'$[0]') AND t.tree=json_extract(q.value,'$[1]') ORDER BY t.kind,t.tree,t.block",
+                "SELECT t.kind,t.tree,t.block FROM json_each(?) q JOIN ordered_tree_rows t ON t.kind=json_extract(q.value,'$[0]') AND t.tree=json_extract(q.value,'$[1]') ORDER BY t.kind,t.tree,t.block",
                 [serde_json::to_string(&requested)?],
             ).await?;
             let mut blocks = Vec::new();
@@ -2582,8 +2614,9 @@ impl Store {
             .await?;
         }
         if additions.is_some() {
-            tx.execute_batch("DELETE FROM block_order;
-                INSERT INTO block_order SELECT row_number() OVER (ORDER BY record,start,id),id FROM sections;").await?;
+            tx.execute_batch("WITH wanted(id,physical) AS MATERIALIZED (
+                  SELECT row_number() OVER (ORDER BY record,start,id),id FROM sections)
+                INSERT OR REPLACE INTO block_order SELECT * FROM wanted EXCEPT SELECT * FROM block_order;").await?;
         }
         tx.execute("INSERT INTO fts(fts) VALUES('optimize')", ())
             .await?;
@@ -3123,7 +3156,7 @@ impl Store {
                 )
                 .collect();
             Arc::make_mut(&mut self.links).insert(r.id.clone(), targets);
-            if !self.tree_eligible(r) {
+            if additions.is_some_and(|delta| !delta.ids.contains(&r.id)) || !self.tree_eligible(r) {
                 continue;
             }
             let rows: Vec<_> = self.lookups[&r.id]
@@ -4282,7 +4315,7 @@ mod lookup_tests {
                 let mut result = store
                     .db
                     .query(
-                        "SELECT block FROM nav_tree_rows WHERE kind=? AND tree=? ORDER BY block",
+                        "SELECT block FROM ordered_tree_rows WHERE kind=? AND tree=? ORDER BY block",
                         params![i64::from(deep), id as i64],
                     )
                     .await

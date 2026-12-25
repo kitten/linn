@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0012-peer-names.sql"),
     include_str!("0013-block-order.sql"),
     include_str!("0014-replica-reuse.sql"),
+    include_str!("0015-tree-order.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -137,6 +138,44 @@ mod tests {
             row.get::<i64>(1).unwrap() as usize,
             item.envelope.as_ref().map_or(0, String::len)
         );
+    }
+
+    #[tokio::test]
+    async fn migrate_permuted_tree_members_without_colliding() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap()
+            .connect()
+            .unwrap();
+        apply_steps(&db, &MIGRATIONS[..14]).await.unwrap();
+        db.execute_batch(
+            "INSERT INTO block_order VALUES(1,2),(2,3),(3,1);
+            INSERT INTO nav_trees VALUES(0,0,'a'),(1,0,'a');
+            INSERT INTO nav_tree_rows VALUES(0,0,1),(0,0,2),(1,0,3);",
+        )
+        .await
+        .unwrap();
+        apply(&db).await.unwrap();
+        let mut rows = db
+            .query(
+                "SELECT kind,tree,block FROM ordered_tree_rows ORDER BY kind,block",
+                (),
+            )
+            .await
+            .unwrap();
+        for (kind, block) in [(0, 1), (0, 2), (1, 3)] {
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(
+                (
+                    row.get::<i64>(0).unwrap(),
+                    row.get::<i64>(1).unwrap(),
+                    row.get::<i64>(2).unwrap()
+                ),
+                (kind, 0, block)
+            );
+        }
+        assert!(rows.next().await.unwrap().is_none());
     }
 
     #[tokio::test]

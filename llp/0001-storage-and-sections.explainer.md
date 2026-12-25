@@ -341,7 +341,10 @@ The tables are:
   metadata; `nav_blocks(id,record,ordinal,heading,path,start,end)` stores cuts.
   Text is sliced from the immutable record body, not copied into these tables.
 - `nav_trees(kind,id,record)` and `nav_tree_rows(kind,tree,block)` retain exact
-  direct/deep tree order and row membership, with a reverse block membership
+  direct/deep membership by physical tree and block keys. The tree_order
+  projection maps these to canonical record and first-path order. Pure additions
+  construct trees for new eligible records and retire superseded or closed
+  targets. Keep unaffected memberships and a reverse block membership
   index. Tree and record word unions are obtained from block postings, rather
   than stored as another copy of those words.
 - `nav_surface(word,df,ord)` retains surface DF and first-encounter word order.
@@ -926,7 +929,7 @@ open an incompatible publication, and it must rebuild before returning results.
 Rebuild publishes the marker in the same transaction as all block vectors.
 For replica additions, check the model, structural generation, catalog and
 dense block/vector coverage under the writer lock before invalidation.
-On pure additions allocate fresh physical keys and replace the compact order
+On pure additions allocate fresh physical keys and update changed entries in the compact order
 mappings in the same publication. Retain all unchanged lexical rows,
 embeddings, headers, basenames, per-record totals, lexeme keys, annotations
 and structural postings, including those whose canonical IDs shift. Optimize

@@ -776,7 +776,7 @@ mod schema_tests {
                 "SELECT CAST(json_array(n.surface,s.df,s.ord) AS BLOB) FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
                 "SELECT CAST(json_array(n.surface,w.block) AS BLOB) FROM ordered_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.block",
                 "SELECT CAST(json_array(n.surface,w.section,w.flags) AS BLOB) FROM ordered_section_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.section",
-                "SELECT CAST(json_array(kind,tree,block) AS BLOB) FROM nav_tree_rows ORDER BY kind,tree,block",
+                "SELECT CAST(json_array(kind,tree,block) AS BLOB) FROM ordered_tree_rows ORDER BY kind,tree,block",
                 "SELECT CAST(json_array(record,ordinal,eligible,expires) AS BLOB) FROM record_read_index ORDER BY ordinal",
                 "SELECT CAST(json_array(expires,blocks,length) AS BLOB) FROM record_expiry_totals ORDER BY expires",
             ] {
@@ -818,6 +818,11 @@ mod schema_tests {
                      BEGIN SELECT RAISE(ABORT,'stable surface'); END;
                      CREATE TEMP TRIGGER stable_links BEFORE DELETE ON main.nav_links
                      BEGIN SELECT RAISE(ABORT,'stable links'); END;
+                     CREATE TEMP TRIGGER stable_tree BEFORE DELETE ON main.nav_trees
+                     WHEN old.record='d' BEGIN SELECT RAISE(ABORT,'stable tree'); END;
+                     CREATE TEMP TRIGGER stable_member BEFORE DELETE ON main.nav_tree_rows
+                     WHEN EXISTS(SELECT 1 FROM nav_blocks WHERE id=old.block AND record='d')
+                     BEGIN SELECT RAISE(ABORT,'stable tree member'); END;
                      CREATE TEMP TRIGGER stable_nav BEFORE DELETE ON main.nav_blocks
                      BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
                      CREATE TEMP TRIGGER stable_catalog BEFORE DELETE ON main.record_read_index
@@ -856,7 +861,7 @@ mod schema_tests {
             replica
                 .db
                 .execute_batch(
-                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_generation; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
+                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_generation; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_tree; DROP TRIGGER IF EXISTS stable_member; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
                 )
                 .await
                 .unwrap();
