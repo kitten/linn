@@ -2438,9 +2438,11 @@ Only explicit nulls for envelope, envelope_hash and body_hash denote a
 tombstone. Reject missing fields before applying or forwarding the item.
 
 Require a staged item to match its complete staging key before delivery,
-replacement or publication. Roll back on mismatch without discarding the queue.
+deduplication, replacement or publication. Validate the existing payload
+before accepting its hash or tombstone. Roll back on mismatch without discarding the queue.
 During explicit integrity checks validate each staged item against its key
-and envelope independently of derived inventory sizes.
+and envelope independently of derived inventory sizes. Reject staged originals
+that conflict with a live immutable record, as publication would.
 Preserve nonempty legacy IDs with embedded NULs in inventory, sync and
 bundle frames using JSON escaping. Match the complete ID, including for
 tombstones. An empty ID cannot advance an inventory cursor and is invalid.

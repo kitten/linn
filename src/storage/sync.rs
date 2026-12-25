@@ -234,9 +234,19 @@ pub(super) async fn check_inventory(db: &Connection) -> Result<()> {
     check_ordinals(db).await?;
     // The sizing view uses the queue key, so comparing it with sync_sizes
     // alone cannot detect an item stored under another record's ID.
-    let mut staged = db.query("SELECT id,item FROM sync_incoming", ()).await?;
+    let mut staged = db.query("SELECT i.id,i.item,r.envelope_hash FROM sync_incoming i
+        LEFT JOIN records r ON r.id=i.id AND NOT EXISTS(SELECT 1 FROM tombstones t WHERE t.id=i.id)", ()).await?;
     while let Some(row) = staged.next().await? {
-        Item::staged(&row.get::<String>(0)?, &row.get::<Vec<u8>>(1)?)?.validate(None)?;
+        let item = Item::staged(&row.get::<String>(0)?, &row.get::<Vec<u8>>(1)?)?;
+        item.validate(None)?;
+        if let (Some(staged), Some(published)) = (item.envelope_hash, row.get::<Option<String>>(2)?)
+            && staged != published
+        {
+            return Err(Error::Invalid(format!(
+                "immutable record conflict: {}",
+                crate::error::display_record_id(item.id)?
+            )));
+        }
     }
     drop(staged);
     let mut rows=db.query("SELECT EXISTS(SELECT id,hash,scope,frame_bytes,envelope_bytes FROM sync_sizes EXCEPT SELECT * FROM sync_size_source)
@@ -711,6 +721,7 @@ impl Replica {
         drop(rows);
         if let Some(bytes) = staged {
             let previous = Item::staged(&item.id, &bytes)?;
+            previous.validate(None)?;
             if previous.envelope.is_none() || previous.envelope_hash == item.envelope_hash {
                 return Ok(false);
             }
@@ -2158,6 +2169,102 @@ mod schema_tests {
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, end);
         r.rebuild().await.unwrap();
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, 0);
+    }
+
+    #[tokio::test]
+    async fn invalid_staging_cannot_suppress_or_replace_a_valid_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Replica::open(&dir.path().join("invalid.db")).await.unwrap();
+        let live = item("a");
+        let deletion = Item {
+            id: "a".into(),
+            envelope: None,
+            envelope_hash: None,
+            body_hash: None,
+        };
+        for bad in [
+            Item {
+                envelope_hash: Some("bad".into()),
+                ..deletion.clone()
+            },
+            Item {
+                envelope: item("other").envelope,
+                ..live.clone()
+            },
+            Item {
+                body_hash: Some("bad".into()),
+                ..live.clone()
+            },
+        ] {
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            r.db.execute(
+                "INSERT OR REPLACE INTO sync_incoming VALUES('a',?)",
+                [bytes.clone()],
+            )
+            .await
+            .unwrap();
+            for candidate in [&live, &deletion] {
+                assert!(r.apply(candidate, None).await.is_err());
+                let mut rows =
+                    r.db.query("SELECT item FROM sync_incoming WHERE id='a'", ())
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    rows.next()
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .get::<Vec<u8>>(0)
+                        .unwrap(),
+                    bytes
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn integrity_checks_staged_immutable_conflicts_but_allows_erasure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conflicts.db");
+        let r = Replica::open(&path).await.unwrap();
+        r.apply(&item("a"), None).await.unwrap();
+        r.finish().await.unwrap();
+        let store = Store::open(&path).await.unwrap();
+        let conflict = item_with_body("a", "Other bytes.");
+        r.db.execute(
+            "INSERT INTO sync_incoming VALUES('a',?)",
+            [serde_json::to_vec(&conflict).unwrap()],
+        )
+        .await
+        .unwrap();
+        assert!(
+            store
+                .integrity()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("immutable record conflict")
+        );
+        assert!(r.finish().await.is_err());
+        r.db.execute(
+            "UPDATE sync_incoming SET item=?",
+            [serde_json::to_vec(&item("a")).unwrap()],
+        )
+        .await
+        .unwrap();
+        store.integrity().await.unwrap();
+        r.apply(
+            &Item {
+                id: "a".into(),
+                envelope: None,
+                envelope_hash: None,
+                body_hash: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        store.integrity().await.unwrap();
     }
 
     #[tokio::test]
