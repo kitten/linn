@@ -19,7 +19,7 @@ use crate::{
 use libsql::{Builder, Connection, Database, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -2351,7 +2351,8 @@ impl Store {
         }
     }
     // @ref LLP 0001#original-bytes
-    async fn validate_rebuild_records(&mut self) -> Result<()> {
+    async fn validate_rebuild_records(&mut self) -> Result<BTreeSet<String>> {
+        let mut new: BTreeSet<_> = self.records.keys().cloned().collect();
         let mut rows = self
             .db
             .query("SELECT envelope FROM records ORDER BY id", ())
@@ -2366,16 +2367,17 @@ impl Store {
                     original.id
                 )));
             }
+            new.remove(&original.id);
             // Original bytes remain authoritative even if a caller removed a resident entry.
             self.records.insert(original.id.clone(), original);
         }
-        Ok(())
+        Ok(new)
     }
     async fn rebuild_inner(&mut self, reuse_pos: bool) -> Result<()> {
         self.materialize_records().await?;
         self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
             .await?;
-        self.validate_rebuild_records().await?;
+        let new = self.validate_rebuild_records().await?;
         self.make_rows();
         self.block_count = self.rows.len();
         self.validity = Validity::project(&self.records.values().cloned().collect::<Vec<_>>());
@@ -2407,10 +2409,11 @@ impl Store {
             [serde_json::to_vec(&self.validity)?],
         )
         .await?;
-        for r in self.records.values() {
+        for id in new {
+            let r = &self.records[&id];
             let envelope = serde_json::to_vec(r)?;
             tx.execute(
-                "INSERT INTO records VALUES(?,NULL,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                "INSERT INTO records VALUES(?,NULL,?,?,?,?,?,?)",
                 params![
                     r.id.clone(),
                     r.scope.clone(),

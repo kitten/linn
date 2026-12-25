@@ -672,6 +672,33 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn publication_never_attempts_to_reinsert_an_existing_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("originals.db");
+        let replica = Replica::open(&path).await.unwrap();
+        replica
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_reinsert BEFORE INSERT ON main.records
+             WHEN EXISTS(SELECT 1 FROM records WHERE id=new.id)
+             BEGIN SELECT RAISE(ABORT,'redundant original'); END;",
+            )
+            .await
+            .unwrap();
+        for id in ["b", "a"] {
+            replica.apply(&item(id), None).await.unwrap();
+            replica.finish().await.unwrap();
+        }
+        replica.rebuild().await.unwrap();
+        for id in ["a", "b"] {
+            assert_eq!(
+                replica.get(id, None).await.unwrap().unwrap().envelope,
+                item(id).envelope
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn finish_builds_structure_once_per_changed_batch() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("publication.db");
