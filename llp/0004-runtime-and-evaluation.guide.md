@@ -532,7 +532,8 @@ execution validation from evaluating a derivation on one machine.
 `checks.<system>.package-smoke` checks a copied packaged binary with isolated
 home/config/data directories, no asset environment variables, and synthetic data.
 It verifies search/show, original-byte backup restoration, idempotent import,
-tombstones, schema upgrade, pending-publication recovery through `sync`, truncated
+tombstones, forward upgrades from fresh schema 4, 12 and 24 fixtures,
+pending-publication recovery through `sync`, truncated
 bundle rejection and rejection of retired commands. Required license files
 accompany the package. Native mesh transfer and relay interoperability have
 separate tests under LLP 0008; the package smoke check does not establish

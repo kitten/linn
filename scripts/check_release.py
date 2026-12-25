@@ -47,27 +47,33 @@ def smoke(binary, root, env):
     assert originals(root / "restored.db") == before
     assert json.loads(cli("restored.db", "import", backup, "--json"))["changed"] == 0
     with sqlite3.connect(root / "restored.db") as db:
-        for (name,) in db.execute(
-            "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'sync_sizes_*'"
-        ).fetchall():
-            db.execute(f'DROP TRIGGER "{name}"')
-        db.executescript("DROP VIEW sync_size_source; DROP TABLE sync_sizes;")
         assert db.execute("SELECT id FROM tombstones WHERE id=?", (forgotten,)).fetchone()
-        # Recreate the supported previous schema, without changing original bytes.
-        db.executescript("DROP TABLE mesh_peer_names; DROP TABLE mesh_pending; DROP TABLE mesh_conflicts; DROP TABLE mesh_roots; DROP TABLE mesh_event_ids; DROP TABLE mesh_successors; DROP TABLE mesh_membership_states; DROP TABLE mesh_events; DROP TABLE mesh_identity; DROP TABLE sync_incoming; DROP INDEX records_writer_created; DROP INDEX records_writer_expiry; CREATE TABLE sync_remotes(name TEXT PRIMARY KEY,origin TEXT NOT NULL,scope TEXT); INSERT INTO sync_remotes VALUES('old','ssh://retired/store',NULL); PRAGMA user_version=4;")
-    cli("restored.db", "list")
-    with sqlite3.connect(root / "restored.db") as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == len(list(
-            (Path(__file__).resolve().parents[1] / "src/storage/migrations").glob("[0-9][0-9][0-9][0-9]-*.sql")))
-        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_remotes'").fetchone()
-        db.execute("INSERT OR REPLACE INTO sync_state VALUES('pending',1)")
-    cli("restored.db", "daemon:stop")
-    cli("restored.db", "sync")
-    cli("restored.db", "list")
-    with sqlite3.connect(root / "restored.db") as db:
-        assert not db.execute("SELECT 1 FROM sync_state WHERE key='pending'").fetchone()
-    assert originals(root / "restored.db") == before
     cli("restored.db", "index:check")
+
+    # Start from historical DDL. A current store with a lowered user_version
+    # still has newer tables, indexes and triggers that migrations need to create.
+    migrations = sorted((Path(__file__).resolve().parents[1] / "src/storage/migrations").glob("[0-9][0-9][0-9][0-9]-*.sql"))
+    for version in (4, 12, 24):
+        name = f"legacy-{version}.db"
+        with sqlite3.connect(root / name) as db:
+            for step in migrations[:version]:
+                db.executescript(step.read_text())
+            db.execute(f"PRAGMA user_version={version}")
+            if version == 4:
+                db.execute("INSERT INTO sync_remotes VALUES('old','ssh://retired/store',NULL)")
+            db.executemany("INSERT INTO records(id,body,envelope,body_hash,envelope_hash,state) VALUES(?,?,?,?,?,'accepted')", before)
+            db.execute("INSERT INTO tombstones VALUES(?)", (forgotten,))
+            db.execute("INSERT INTO sync_state VALUES('pending',1)")
+        cli(name, "sync")
+        cli(name, "daemon:stop")
+        cli(name, "index:check")
+        assert originals(root / name) == before
+        with sqlite3.connect(root / name) as db:
+            assert db.execute("PRAGMA user_version").fetchone() == (len(migrations),)
+            assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_remotes'").fetchone()
+            assert not db.execute("SELECT 1 FROM sync_state WHERE key='pending'").fetchone()
+            assert db.execute("SELECT id FROM tombstones").fetchall() == [(forgotten,)]
+        cli(name, "daemon:stop")
 
     # A truncated backup must fail before creating the destination.
     damaged = root / "truncated.jsonl"
