@@ -811,6 +811,31 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn incremental_catalog_does_not_materialize_unrelated_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("headers.db");
+        let r = Replica::open(&path).await.unwrap();
+        for id in ["a", "c", "d"] {
+            r.apply(&item(id), None).await.unwrap();
+        }
+        r.finish().await.unwrap();
+        let tx = r.transaction(TransactionBehavior::Immediate).await.unwrap();
+        assert!(Additions::compatible(&tx).await.unwrap());
+        r.apply_published(&item("b"), None).await.unwrap();
+        let db = Builder::new_local(&path).build().await.unwrap();
+        let mut writer = Store::open_connection(db, r.db.clone(), true)
+            .await
+            .unwrap();
+        let delta = Additions {
+            ids: ["b".to_owned()].into(),
+        };
+        writer.reconstruct(true, Some(&delta)).await.unwrap();
+        assert_eq!(writer.records.keys().collect::<Vec<_>>(), ["b"]);
+        tx.commit().await.unwrap();
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn sync_remaps_unchanged_annotations_and_matches_a_full_rebuild() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remap.db");

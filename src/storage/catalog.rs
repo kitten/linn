@@ -105,7 +105,11 @@ impl Store {
         &mut self,
         additions: Option<&sync::Additions>,
     ) -> Result<()> {
-        self.materialize_records().await?;
+        // Incremental writers already loaded the delta and link endpoints.
+        // The existing ordinals and expiry buckets supply the rest.
+        if additions.is_none() {
+            self.materialize_records().await?;
+        }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let mut rows = tx
