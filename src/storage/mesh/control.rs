@@ -187,17 +187,32 @@ impl Replica {
         // @ref LLP 0008#replication-and-publication
         // A chunk of a published original must not flush another transfer's batch.
         // A staged replacement (including a tombstone) must settle before delivery.
-        let needs_finish = {
+        let (needs_finish, checkpoint) = {
             let tx = self.transaction(TransactionBehavior::Deferred).await?;
-            let mut rows = tx.query(
-                "SELECT EXISTS(SELECT 1 FROM sync_incoming WHERE id=?)
-                     OR EXISTS(SELECT 1 FROM sync_state WHERE key IN ('pending','erase-checkpoint'))",
-                [id],
-            ).await?;
-            rows.next().await?.unwrap().get::<i64>(0)? != 0
+            let mut rows = tx
+                .query(
+                    "SELECT EXISTS(SELECT 1 FROM sync_incoming WHERE id=?)
+                     OR EXISTS(SELECT 1 FROM sync_state WHERE key='pending'),
+                     EXISTS(SELECT 1 FROM sync_state WHERE key='erase-checkpoint')",
+                    [id],
+                )
+                .await?;
+            let row = rows.next().await?.unwrap();
+            (row.get::<i64>(0)? != 0, row.get::<i64>(1)? != 0)
         };
         if needs_finish {
             self.finish().await.map_err(Kind::publication)?;
+        } else if checkpoint {
+            // Retry committed erasure without draining other transfers' staging.
+            // A failed checkpoint still stops delivery and retains the marker.
+            let _readers = if let Some(barrier) = &self.read_barrier {
+                Some(barrier.write().await)
+            } else {
+                None
+            };
+            super::super::publication::checkpoint_erasure(&self.db)
+                .await
+                .map_err(Kind::publication)?;
         }
         self.mesh_authorize(peer).await?;
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
@@ -712,6 +727,14 @@ mod tests {
             .await
             .unwrap();
         replica.apply(&item("incoming"), None).await.unwrap();
+        replica
+            .db
+            .execute(
+                "INSERT OR REPLACE INTO sync_state VALUES('erase-checkpoint',1)",
+                (),
+            )
+            .await
+            .unwrap();
         for _ in 0..3 {
             replica
                 .mesh_authorize_chunk(&peer, "source", digest)
@@ -733,6 +756,13 @@ mod tests {
             "incoming"
         );
         drop(rows);
+        let mut marker = replica
+            .db
+            .query("SELECT 1 FROM sync_state WHERE key='erase-checkpoint'", ())
+            .await
+            .unwrap();
+        assert!(marker.next().await.unwrap().is_none());
+        drop(marker);
         let deletion = Item {
             id: "source".into(),
             envelope: None,

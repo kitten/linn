@@ -1547,7 +1547,10 @@ unavailability. Membership mutations retain their own uncertain-outcome rules.
 Verify frozen signed job authority and current membership on admission and each
 source request. Bind replica sources to the authenticated parent/child role,
 run, round and active transfer phase. Recheck current authority on every
-original-byte chunk. Commit pending groups before publishing after 256 changed items or 4 MiB of
+original-byte chunk. Retry an outstanding WAL erasure checkpoint before
+delivery without publishing unrelated staging. A failed checkpoint blocks
+delivery. A staged change to the requested ID or an incomplete publication
+still requires Finish. Commit pending groups before publishing after 256 changed items or 4 MiB of
 changed envelopes, and on successful or failed transfer completion. The received counter
 tracks durable new applications to this store immediately, survives a later
 branch failure and does not count duplicates again on retry.
