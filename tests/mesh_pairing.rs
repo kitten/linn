@@ -105,7 +105,11 @@ impl Fixture {
         }
     }
     fn run(&self, args: &[&str], input: Option<&str>) -> Output {
+        self.run_with_details(args, input, false)
+    }
+    fn run_with_details(&self, args: &[&str], input: Option<&str>, details: bool) -> Output {
         let mut child = Command::new(&self.binary)
+            .env("LINN_SYNC_DETAILS", if details { "1" } else { "0" })
             .arg("--store")
             .arg(&self.store)
             .args(args)
@@ -905,7 +909,16 @@ fn no_op_sync_has_one_completion_and_outline_failure_is_json() {
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(text.matches("Sync complete").count(), 1);
-    assert!(text.contains("No changes applied to this store"));
+    assert!(
+        text.contains("0 changes applied, 0 changes sent."),
+        "{text}"
+    );
+    let detailed = fixture.run_with_details(&["sync"], None, true);
+    assert!(detailed.status.success());
+    let report = String::from_utf8_lossy(&detailed.stdout);
+    assert_eq!(report.matches("Sync complete").count(), 1);
+    assert!(report.contains("No changes applied to this store"));
+    assert!(report.contains("0 changes sent."));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("Sync complete"));
     let record = fixture.ok(
         &["add", "-", "--json"],
