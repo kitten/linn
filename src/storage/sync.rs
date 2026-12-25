@@ -847,6 +847,53 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn replica_reuse_rejects_gaps_stale_generations_and_incomplete_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guards.db");
+        let replica = Replica::open(&path).await.unwrap();
+        for id in ["a", "b", "c"] {
+            replica.apply(&item(id), None).await.unwrap();
+        }
+        replica.finish().await.unwrap();
+        assert!(Additions::compatible(&replica.db).await.unwrap());
+        for invalidate in [
+            "UPDATE projections SET value=x'00' WHERE key='block-model-v1'",
+            "UPDATE projections SET value=x'00' WHERE key='structure'",
+            "DELETE FROM projections WHERE key='record-headers-v1'",
+            "DELETE FROM vectors WHERE id=2",
+            "UPDATE vectors SET emb=x'00' WHERE id=1",
+        ] {
+            let tx = replica
+                .transaction(TransactionBehavior::Immediate)
+                .await
+                .unwrap();
+            tx.execute(invalidate, ()).await.unwrap();
+            assert!(!Additions::compatible(&tx).await.unwrap(), "{invalidate}");
+            tx.rollback().await.unwrap();
+        }
+        let mut store = Store::open(&path).await.unwrap();
+        store.forget("b").await.unwrap();
+        drop(store);
+        assert!(!Additions::compatible(&replica.db).await.unwrap());
+        replica.apply(&item("z"), None).await.unwrap();
+        replica.finish().await.unwrap();
+        assert!(Additions::compatible(&replica.db).await.unwrap());
+        let mut rows = replica
+            .db
+            .query("SELECT id,record FROM sections ORDER BY id", ())
+            .await
+            .unwrap();
+        for (id, record) in [(1, "a"), (2, "c"), (3, "z")] {
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), id);
+            assert_eq!(row.get::<String>(1).unwrap(), record);
+        }
+        assert!(rows.next().await.unwrap().is_none());
+        drop(rows);
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn publication_never_attempts_to_reinsert_an_existing_original() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("originals.db");
