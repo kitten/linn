@@ -223,6 +223,7 @@ pub(super) struct ProgressRenderer {
     interactive: bool,
     active: bool,
     message: Option<(u8, String)>,
+    indexing_logged: bool,
     frame: usize,
 }
 impl Default for ProgressRenderer {
@@ -241,6 +242,7 @@ impl ProgressRenderer {
             interactive,
             active: false,
             message: None,
+            indexing_logged: false,
             frame: 0,
         }
     }
@@ -269,7 +271,12 @@ impl ProgressRenderer {
                 if job.indexing {
                     u8::MAX
                 } else {
-                    job.phase as u8 + 1
+                    (if self.human {
+                        human_phase(job)
+                    } else {
+                        job.phase
+                    }) as u8
+                        + 1
                 },
                 if self.human {
                     human_progress_line(job)
@@ -378,6 +385,10 @@ impl ProgressRenderer {
             if self.human && self.phase == Some(phase) {
                 return Ok(());
             }
+            if self.human && phase == u8::MAX && std::mem::replace(&mut self.indexing_logged, true)
+            {
+                return Ok(());
+            }
             writeln!(out, "{line}")?;
         }
         out.flush()?;
@@ -468,10 +479,19 @@ fn progress_line(job: &crate::mesh::status::Job) -> String {
     )
 }
 
+fn human_phase(job: &crate::mesh::status::Job) -> crate::mesh::jobs::Phase {
+    use crate::mesh::jobs::Phase;
+    if job.sharing_started && matches!(job.phase, Phase::Collecting | Phase::Collected) {
+        Phase::Distributing
+    } else {
+        job.phase
+    }
+}
+
 fn human_progress_line(job: &crate::mesh::status::Job) -> String {
     use crate::mesh::jobs::Phase;
     let r = &job.report;
-    let action = match job.phase {
+    let action = match human_phase(job) {
         _ if job.indexing => "Indexing received changes",
         Phase::Collecting => "Receiving changes",
         Phase::Collected => "Received changes",
@@ -1286,6 +1306,7 @@ mod tests {
     fn human_progress_keeps_transfer_counters_in_every_phase() {
         let mut job = Job {
             id: String::new(),
+            sharing_started: false,
             indexing: false,
             phase: Phase::Collecting,
             report: Report {
@@ -1298,6 +1319,12 @@ mod tests {
             human_progress_line(&job),
             "Receiving changes (changes: 6 sent / 5 received)"
         );
+        job.sharing_started = true;
+        job.report.cohort = vec!["local".into(), "remote".into()];
+        job.report.collected.push("local".into());
+        assert!(progress_line(&job).starts_with("Collecting: 1/2"));
+        assert!(human_progress_line(&job).starts_with("Sharing changes"));
+        job.sharing_started = false;
         let old = serde_json::to_value(&job).unwrap();
         assert!(old.get("indexing").is_none());
         assert!(!serde_json::from_value::<Job>(old).unwrap().indexing);
@@ -1422,6 +1449,7 @@ mod tests {
         assert!(!text.contains("up to date"));
         let line = progress_line(&Job {
             id: String::new(),
+            sharing_started: false,
             indexing: false,
             phase: Phase::Collecting,
             report,
@@ -1614,6 +1642,7 @@ mod progress_tests {
         let now = Instant::now();
         let mut job = Job {
             id: String::new(),
+            sharing_started: false,
             indexing: false,
             phase: Phase::Collecting,
             report: Report {
@@ -1639,6 +1668,13 @@ mod progress_tests {
                 .draw(&line, phase, now, Some(40), &mut screen)
                 .unwrap();
         }
+        for indexing in [true, false, true, false, true, false] {
+            job.indexing = indexing;
+            let (phase, line) = renderer.format_progress(&Progress::Sync(job.clone()));
+            renderer
+                .draw(&line, phase, now, Some(40), &mut screen)
+                .unwrap();
+        }
         job.phase = Phase::Distributing;
         let (phase, line) = renderer.format_progress(&Progress::Sync(job));
         renderer
@@ -1648,6 +1684,8 @@ mod progress_tests {
             screen.completed,
             [
                 "⠋ Receiving changes (changes: 0 sent / 0 received)",
+                "Indexing received changes (changes: 0 sent / 555 received)",
+                "Receiving changes (changes: 0 sent / 555 received)",
                 "Sharing changes (changes: 0 sent / 555 received)"
             ]
         );

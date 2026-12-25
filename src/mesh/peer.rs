@@ -74,13 +74,8 @@ impl Entry {
         }
         Some(super::status::Job {
             id: id.into(),
-            // Reconciliation can invalidate early coverage and collect more
-            // changes after sharing starts. Only the displayed phase is sticky.
-            phase: if self.sharing_started {
-                Phase::Distributing
-            } else {
-                self.phase
-            },
+            phase: self.phase,
+            sharing_started: self.sharing_started,
             indexing,
             report: self.report.clone(),
         })
