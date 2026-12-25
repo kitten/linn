@@ -590,9 +590,10 @@ the external FTS index before deleting sections, avoiding a second deletion
 of missing postings. Normal erasure retains synchronous secure deletion.
 Version 23 removes the six version 22 triggers on FTS5 shadow tables because
 defensive SQLite connections reject schemas containing them. Before retaining
-a lexical publication, check exact row coverage and stem source text against
-sections once under the writer lock. Missing or changed rows require full
-reconstruction. Ordinary startup performs no additional scan.
+a lexical publication, check exact postings and column sizes against sections
+with FTS5 rank-1 integrity checking, and compare stem source text to sections.
+Check at most once under the writer lock, even across duplicate staging pages.
+Missing or changed rows require full reconstruction. Propagate storage errors. Ordinary startup performs no additional scan.
 Version 24 separates local forget's annotation reuse marker from replica
 coverage. Every annotation mutation invalidates that marker.
 Version 25 retires older POS and replica certificates. Matching historical

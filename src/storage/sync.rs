@@ -167,7 +167,24 @@ impl Additions {
         }
         drop(row);
         drop(rows);
-        Ok(certificate == catalog && super::integrity::lexical_coverage(db).await?)
+        if certificate != catalog || !super::integrity::lexical_coverage(db).await? {
+            return Ok(false);
+        }
+        // FTS5 compares content, positions and per-column token counts.
+        // Only a reported index mismatch authorizes reconstruction. Propagate
+        // I/O, locking and other faults to the publication owner for rollback.
+        match db
+            .execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)", ())
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(libsql::Error::SqliteFailure(code, _))
+                if code & 255 == libsql::ffi::SQLITE_CORRUPT =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -727,6 +744,7 @@ impl Replica {
         drop(row);
         drop(rows);
         let mut changed = false;
+        let mut check_base = !force && !pending;
         let mut additions = None;
         loop {
             let mut rows = tx
@@ -746,7 +764,7 @@ impl Replica {
             if items.is_empty() {
                 break;
             }
-            if !changed && !force && !pending && Additions::compatible(&tx).await? {
+            if std::mem::take(&mut check_base) && Additions::compatible(&tx).await? {
                 additions = Some(Additions::default());
             }
             for item in items {
@@ -1402,6 +1420,8 @@ mod schema_tests {
     async fn damaged_lexical_rows_and_validity_require_reconstruction() {
         for damage in [
             "INSERT INTO fts(fts,rowid,heading,body,parts) SELECT 'delete',id,heading,body,parts FROM sections WHERE id=1",
+            "INSERT INTO fts(fts) VALUES('delete-all'); INSERT INTO fts(rowid,heading,body,parts) SELECT id,heading,'Replaced words.',parts FROM sections",
+            "UPDATE fts_docsize SET sz=x'000100' WHERE id=1",
             "DELETE FROM stem WHERE rowid=1",
             "UPDATE stem SET text='wrong' WHERE rowid=1",
             r#"UPDATE projections SET value=CAST('{"closed":["b"],"superseded":[]}' AS BLOB) WHERE key='validity'"#,
@@ -1412,7 +1432,7 @@ mod schema_tests {
             let r = Replica::open(&path).await.unwrap();
             r.apply(&item("a"), None).await.unwrap();
             r.finish().await.unwrap();
-            r.db.execute(damage, ()).await.unwrap();
+            r.db.execute_batch(damage).await.unwrap();
             assert!(!Additions::compatible(&r.db).await.unwrap(), "{damage}");
             r.apply(&item("b"), None).await.unwrap();
             r.finish().await.unwrap();
@@ -1426,7 +1446,7 @@ mod schema_tests {
             drop(row);
             drop(rows);
             Store::open(&path).await.unwrap().integrity().await.unwrap();
-            r.db.execute(damage, ()).await.unwrap();
+            r.db.execute_batch(damage).await.unwrap();
             r.rebuild().await.unwrap();
             Store::open(&path).await.unwrap().integrity().await.unwrap();
         }
