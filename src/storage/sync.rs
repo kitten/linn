@@ -146,7 +146,7 @@ impl Additions {
             return Ok(false);
         };
         let generation: Vec<u8> = row.get(0)?;
-        let Ok((2, stamp, _, blocks)) =
+        let Ok((2, stamp, records, blocks)) =
             serde_json::from_slice::<(u8, Vec<u8>, usize, usize)>(&row.get::<Vec<u8>>(1)?)
         else {
             return Ok(false);
@@ -159,16 +159,22 @@ impl Additions {
         drop(rows);
         let mut rows = db
             .query(
-                "SELECT count(*),coalesce(max(s.id),0),coalesce(max(o.id),0) FROM sections s
+                "SELECT count(*),coalesce(max(s.id),0),coalesce(max(o.id),0),
+             (SELECT count(*) FROM block_order),
+             (SELECT count(*) FROM records r JOIN record_headers h ON h.record=r.id
+              JOIN record_read_index i ON i.record=r.id JOIN record_index_totals t ON t.record=r.id)
+             FROM sections s
              JOIN vectors v ON v.id=s.id AND v.record=s.record JOIN block_order o ON o.physical=s.id JOIN nav_blocks n ON n.id=s.id AND n.record=s.record
-             WHERE s.id>0 AND typeof(v.emb)='blob' AND length(v.emb)=2048",
+             WHERE s.id>0 AND o.id>0 AND typeof(v.emb)='blob' AND length(v.emb)=2048",
                 (),
             )
             .await?;
         let row = rows.next().await?.unwrap();
         Ok(row.get::<i64>(0)? == blocks as i64
             && row.get::<i64>(1)? == blocks as i64
-            && row.get::<i64>(2)? == blocks as i64)
+            && row.get::<i64>(2)? == blocks as i64
+            && row.get::<i64>(3)? == blocks as i64
+            && row.get::<i64>(4)? == records as i64)
     }
 }
 
@@ -931,6 +937,11 @@ mod schema_tests {
             "UPDATE projections SET value=x'00' WHERE key='block-model-v1'",
             "UPDATE projections SET value=x'00' WHERE key='structure'",
             "DELETE FROM projections WHERE key='record-headers-v1'",
+            "DELETE FROM record_headers WHERE record='a'",
+            "DELETE FROM record_index_totals WHERE record='b'",
+            "DELETE FROM record_read_index WHERE record='c'",
+            "UPDATE block_order SET id=0 WHERE id=1",
+            "INSERT INTO block_order VALUES(4,4)",
             "DELETE FROM vectors WHERE id=2",
             "UPDATE vectors SET emb=x'00' WHERE id=1",
         ] {
