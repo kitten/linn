@@ -127,7 +127,28 @@ impl Store {
     }
 }
 
-pub(super) const LEXICAL_CHECKS: [(&str, &str); 2] = [
+pub(super) async fn lexical_valid(db: &Connection) -> Result<bool> {
+    if !lexical_coverage(db).await? {
+        return Ok(false);
+    }
+    // FTS5 compares content, positions and per-column token counts.
+    // Only a reported index mismatch authorizes reconstruction. Propagate
+    // I/O, locking and other faults to the publication owner for rollback.
+    for (_, check) in LEXICAL_CHECKS {
+        match db.execute(check, ()).await {
+            Ok(_) => {}
+            Err(libsql::Error::SqliteFailure(code, _))
+                if code & 255 == libsql::ffi::SQLITE_CORRUPT =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
+const LEXICAL_CHECKS: [(&str, &str); 2] = [
     (
         "exact",
         "INSERT INTO fts(fts,rank) VALUES('integrity-check',1)",
@@ -141,7 +162,7 @@ pub(super) const LEXICAL_CHECKS: [(&str, &str); 2] = [
 // FTS5 shadow tables must not have persistent triggers. Check retained rows
 // once under the publication lock before extending an otherwise valid base.
 // Equal counts alone miss a substituted row or a changed stem document.
-pub(super) async fn lexical_coverage(db: &Connection) -> Result<bool> {
+async fn lexical_coverage(db: &Connection) -> Result<bool> {
     let mut rows = db
         .query(
             "SELECT (SELECT count(*) FROM fts_docsize)=(SELECT count(*) FROM sections)

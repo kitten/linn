@@ -596,7 +596,11 @@ stem source text to sections as well.
 Check at most once under the writer lock, even across duplicate staging pages.
 Missing or changed rows require full reconstruction. Reset the stem index
 with FTS5 rebuild after clearing its content to discard stale segments and
-column totals. Propagate other storage errors without consuming staging.
+column totals. Clear both indexes before deleting sections during reconstruction
+or applying the first new replica tombstone. If corrupt stem totals prevent
+deletion, rebuild from FTS5 content first and retry within the transaction.
+Local forget checks retained postings under the writer lock and regenerates
+damaged lexical indexes from sections before erasure. Propagate other storage errors without consuming staging.
 A resident replica may reuse its own successful lexical publication while
 SQLite data_version and its connection change count still match. Advance the
 local count only across known staging inserts. Check the publication markers

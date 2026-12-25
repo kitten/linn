@@ -191,24 +191,7 @@ impl Additions {
         if lexical_verified {
             return Ok(true);
         }
-        if !super::integrity::lexical_coverage(db).await? {
-            return Ok(false);
-        }
-        // FTS5 compares content, positions and per-column token counts.
-        // Only a reported index mismatch authorizes reconstruction. Propagate
-        // I/O, locking and other faults to the publication owner for rollback.
-        for (_, check) in super::integrity::LEXICAL_CHECKS {
-            match db.execute(check, ()).await {
-                Ok(_) => {}
-                Err(libsql::Error::SqliteFailure(code, _))
-                    if code & 255 == libsql::ffi::SQLITE_CORRUPT =>
-                {
-                    return Ok(false);
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(true)
+        super::integrity::lexical_valid(db).await
     }
 }
 
@@ -611,7 +594,12 @@ impl Replica {
         }
         Ok(prefix)
     }
-    async fn apply_published(&self, item: &Item, scope: Option<&str>) -> Result<bool> {
+    async fn apply_published(
+        &self,
+        item: &Item,
+        scope: Option<&str>,
+        lexical_cleared: &mut bool,
+    ) -> Result<bool> {
         let record = item.validate(scope)?;
         let tx = self.transaction(TransactionBehavior::Immediate).await?;
         let mut rows = tx
@@ -656,6 +644,12 @@ impl Replica {
             )
             .await?;
         } else {
+            // The first effective tombstone forces full reconstruction.
+            // Clear once for the batch, never for an already forgotten ID.
+            if !*lexical_cleared {
+                super::publication::clear_lexical(&tx).await?;
+                *lexical_cleared = true;
+            }
             super::publication::erase_record(&tx, &item.id).await?;
         }
         tx.execute("INSERT OR REPLACE INTO sync_state VALUES('pending',1)", ())
@@ -792,6 +786,7 @@ impl Replica {
         drop(row);
         drop(rows);
         let mut changed = false;
+        let mut lexical_cleared = false;
         let mut check_base = !force && !pending;
         let mut additions = None;
         loop {
@@ -823,7 +818,9 @@ impl Replica {
                 }
             }
             for item in items {
-                let applied = self.apply_published(&item, None).await?;
+                let applied = self
+                    .apply_published(&item, None, &mut lexical_cleared)
+                    .await?;
                 // Preserve the ID's ordinal through staging -> publication.
                 // Rollback restores both representations on a later failure.
                 tx.execute("DELETE FROM sync_incoming WHERE id=?", [item.id.as_str()])
@@ -929,7 +926,9 @@ mod schema_tests {
         r.finish().await.unwrap();
         let tx = r.transaction(TransactionBehavior::Immediate).await.unwrap();
         assert!(Additions::compatible(&tx).await.unwrap());
-        r.apply_published(&item("b"), None).await.unwrap();
+        r.apply_published(&item("b"), None, &mut false)
+            .await
+            .unwrap();
         let db = Builder::new_local(&path).build().await.unwrap();
         let mut writer = Store::open_connection(db, r.db.clone(), true)
             .await
@@ -1587,11 +1586,59 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn erasure_recovers_damaged_lexical_indexes() {
+        for damage in [
+            "UPDATE stem_data SET block=x'80' WHERE id=1",
+            "UPDATE stem_data SET block=zeroblob(length(block)) WHERE id>10",
+            "UPDATE stem SET text='wrong' WHERE rowid=1",
+            "INSERT INTO fts(fts) VALUES('delete-all')",
+        ] {
+            for mode in ["forget", "finish", "rebuild"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("erase.db");
+                let r = Replica::open(&path).await.unwrap();
+                r.apply(&item("a"), None).await.unwrap();
+                r.apply(&item_with_body("b", "Discard this."), None)
+                    .await
+                    .unwrap();
+                r.finish().await.unwrap();
+                r.db.execute_batch(damage).await.unwrap();
+                if mode == "forget" {
+                    Store::open(&path).await.unwrap().forget("b").await.unwrap();
+                } else {
+                    let deletion = Item {
+                        id: "b".into(),
+                        envelope: None,
+                        envelope_hash: None,
+                        body_hash: None,
+                    };
+                    r.apply(&deletion, None).await.unwrap();
+                    if mode == "finish" {
+                        r.finish().await.unwrap();
+                    } else {
+                        r.rebuild().await.unwrap();
+                    }
+                }
+                Store::open(&path).await.unwrap().integrity().await.unwrap();
+                let mut rows=r.db.query("SELECT (SELECT count(*) FROM fts WHERE fts MATCH 'original'),(SELECT count(*) FROM stem WHERE stem MATCH 'original'),(SELECT count(*) FROM records),(SELECT count(*) FROM tombstones WHERE id='b')",()).await.unwrap();
+                let row = rows.next().await.unwrap().unwrap();
+                assert_eq!(
+                    [0, 1, 2, 3].map(|i| row.get::<i64>(i).unwrap()),
+                    [1; 4],
+                    "{mode}: {damage}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn damaged_lexical_rows_and_validity_require_reconstruction() {
         for damage in [
             "INSERT INTO fts(fts,rowid,heading,body,parts) SELECT 'delete',id,heading,body,parts FROM sections WHERE id=1",
             "INSERT INTO fts(fts) VALUES('delete-all'); INSERT INTO fts(rowid,heading,body,parts) SELECT id,heading,'Replaced words.',parts FROM sections",
             "UPDATE fts_docsize SET sz=x'000100' WHERE id=1",
+            "UPDATE stem_data SET block=x'80' WHERE id=1",
+            "UPDATE fts_data SET block=x'80' WHERE id=1",
             "UPDATE stem_docsize SET sz=x'00' WHERE id=1",
             "UPDATE stem_data SET block=zeroblob(length(block)) WHERE id>10",
             "DELETE FROM stem WHERE rowid=1",

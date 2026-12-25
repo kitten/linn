@@ -158,6 +158,29 @@ impl Publication {
     }
 }
 
+// Reset both indexes before section triggers try to remove individual
+// postings. Even a successful DELETE can leave damaged segments behind.
+pub(super) async fn clear_lexical(db: &Connection) -> Result<()> {
+    db.execute("INSERT INTO fts(fts) VALUES('delete-all')", ())
+        .await?;
+    match db.execute("DELETE FROM stem", ()).await {
+        Ok(_) => (),
+        Err(libsql::Error::SqliteFailure(code, _))
+            if code & 255 == libsql::ffi::SQLITE_CORRUPT && !db.is_autocommit() =>
+        {
+            // Invalid FTS5 totals can prevent deletion itself. Restore them
+            // from internal content only on this recovery path.
+            db.execute("INSERT INTO stem(stem) VALUES('rebuild')", ())
+                .await?;
+            db.execute("DELETE FROM stem", ()).await?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    db.execute("INSERT INTO stem(stem) VALUES('rebuild')", ())
+        .await?;
+    Ok(())
+}
+
 pub(super) async fn erase_record(db: &Connection, id: &str) -> Result<()> {
     db.execute("INSERT OR IGNORE INTO tombstones VALUES(?)", [id])
         .await?;

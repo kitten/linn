@@ -2584,15 +2584,12 @@ impl Store {
             HashMap::new()
         };
         if additions.is_none() {
-            // Rebuild stem while its content is empty. Deleting documents
-            // alone can leave corrupt segments or incorrect token totals.
+            publication::clear_lexical(&tx).await?;
             // Parent delete triggers cannot reach orphaned physical keys.
             tx.execute_batch(
                 "DELETE FROM projections WHERE key='record-headers-v1';
-                INSERT INTO fts(fts) VALUES('delete-all');
                 DELETE FROM sections; DELETE FROM block_order;
-                DELETE FROM vectors; DELETE FROM stem;
-                INSERT INTO stem(stem) VALUES('rebuild');
+                DELETE FROM vectors;
                 DELETE FROM pos_pair_lookup;",
             )
             .await?;
@@ -3462,6 +3459,13 @@ impl Store {
         self.write_outcome(result)
     }
     async fn forget_inner(&mut self, rid: &str) -> Result<()> {
+        let tx = self.publication_transaction().await?;
+        self.verify_source_version(&tx).await?;
+        if !integrity::lexical_valid(&tx).await? {
+            publication::clear_lexical(&tx).await?;
+            tx.execute_batch("INSERT INTO fts(fts) VALUES('rebuild');
+                INSERT INTO stem(rowid,text) SELECT id,heading||char(10)||body FROM sections ORDER BY id;").await?;
+        }
         self.materialize_structure().await?;
         if let Some(barrier) = &self.read_barrier {
             let live = barrier.read().await;
@@ -3472,8 +3476,6 @@ impl Store {
                 self.links = live.links.clone();
             }
         }
-        let tx = self.publication_transaction().await?;
-        self.verify_source_version(&tx).await?;
         let mut rows = tx
             .query(
                 "SELECT 1 FROM projections WHERE key='forget-pos-v1' AND value=?",
