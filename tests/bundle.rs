@@ -212,7 +212,7 @@ async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("legacy.db");
     let source = Replica::open(&db).await.unwrap();
-    for id in ["a", "a\0b"] {
+    for id in ["a", "a\0b", "\0"] {
         let envelope = json!({"id":id,"body":"same"}).to_string();
         source
             .apply(
@@ -236,6 +236,9 @@ async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
                 .success()
         );
     }
+    let plain = cli(&db, &["add:forget", "--id-json", r#""\u0000""#], None);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(plain.stdout, b"Forgotten: \"\\u0000\"\n");
     let output = cli(
         &db,
         &["add:forget", "--id-json", r#""a\u0000b""#, "--json"],

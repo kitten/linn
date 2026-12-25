@@ -787,6 +787,11 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
             }
         }
         Value::Forgotten(id) => {
+            let id = if !json_output && id.chars().any(char::is_control) {
+                serde_json::to_string(&id)?
+            } else {
+                id
+            };
             if json_output {
                 println!("{}", json!({"forgotten":id}));
             } else if style.0 {
