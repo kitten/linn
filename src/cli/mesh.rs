@@ -646,8 +646,14 @@ fn render_report(report: &crate::mesh::jobs::Report) {
                 );
             }
         }
+        let mut unreachable = std::collections::HashSet::new();
         for failure in &report.failures {
             if style.0 {
+                if failure.kind == crate::mesh::failure::Kind::Offline
+                    && !unreachable.insert(&failure.peer)
+                {
+                    continue;
+                }
                 let err = super::presentation::current().err;
                 let text = styled_failure(err, failure);
                 if let Some(name) = crate::mesh::names::label(&failure.peer, &report.names) {
