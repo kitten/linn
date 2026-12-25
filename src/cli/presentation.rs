@@ -6,7 +6,11 @@ use std::{borrow::Cow, ffi::OsString, io::IsTerminal, sync::OnceLock};
 static COMMAND: OnceLock<String> = OnceLock::new();
 
 pub(super) fn select_store(path: &std::path::Path) {
-    let separator = if path.as_os_str().as_encoded_bytes().starts_with(b"-") { "=" } else { " " };
+    let separator = if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
+        "="
+    } else {
+        " "
+    };
     let _ = COMMAND.set(format!("linn --store{separator}{}", shell_path(path)));
 }
 

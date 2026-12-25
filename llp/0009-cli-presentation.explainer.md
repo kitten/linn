@@ -85,7 +85,11 @@ applied locally. It never claims that no local changes proves all stores are up
 to date. Partial results retain unreachable peers, discovery expiry and repair/retry
 diagnostics. Omit individual missing direct routes from human summaries because
 a peer can still be reached through another route.
-Plain sync summaries and progress retain their existing detailed format.
+Plain sync uses the same concise phases, totals and deduplicated peer failures.
+Line-based progress skips counter-only changes. Set `LINN_SYNC_DETAILS=1`
+to request protocol phases, traversal counters, detailed peer diagnostics
+and individual routes in text reports. JSON reports retain all fields.
+Choose diagnostic styling from stderr independently of stdout.
 
 Human sync status presents transport, relay and discovery on separate labelled
 lines and places peer status before complete peer IDs. Keep full IDs in status

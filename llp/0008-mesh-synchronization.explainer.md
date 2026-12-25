@@ -2027,7 +2027,7 @@ account-owned store instances, not machines.
 
 Sync progress uses stderr and the shared presentation/cleanup rules in
 LLP 0009#transient-progress. Keep traversal details and individual missing direct
-routes in detailed plain and structured reports. Human output shows transfer
+routes in detailed text (`LINN_SYNC_DETAILS=1`) and structured reports. Ordinary text shows transfer
 phases and actual peer failures. Detailed peer collection/distribution counts include this peer
 and show cohort denominators. Include the round/level, direct-round completion,
 reached count, pending assignments and the `discovery_expired` window state; distinguish prior-round distribution from
@@ -2035,14 +2035,14 @@ final-round coverage. Show sharing as soon as the first L1 downward transfer
 starts, including this store in that round's distribution count. Later subtree
 collection can overlap it. Once sharing starts, keep human progress
 at sharing during reconciliation. Expose sharing_started independently so
-plain progress and structured status use the current protocol phase and
+detailed progress and structured status use the current protocol phase and
 corresponding peer counts. Preserve the protocol phase and
 recompute final coverage independently. Publish snapshots after each assignment outcome and durably committed peer
 transfer, including distribution to this peer. Label received items “changes
 applied here” to distinguish them from outgoing edits. Completion appears once
 on stdout; JSON retains the structured report without a second human completion summary. Applied-change
 counts describe this store's records and deletions, not mesh-wide transfers.
-Zero local changes must not be described as a mesh-wide no-op. Incomplete text
+Zero local changes must not be described as a mesh-wide no-op. Incomplete detailed text
 reports name missing peer phases, source-specific failures, unattempted peers,
 discovery-cap expiry, typed failure categories
 and recovery actions,

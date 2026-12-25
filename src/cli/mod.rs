@@ -113,7 +113,7 @@ enum Command {
     },
     #[command(
         about = "Exchange records and deletions with paired stores",
-        after_help = "Manage sync:\n  linn sync:pair                  Create or redeem an invitation (-y confirms the notice)\n  linn sync:status [--check]      Show sync status; optionally check connections\n  linn sync:revoke <peer-id>      Permanently remove a peer using its full ID\n  linn sync:leave                 Stop syncing locally and leave the mesh\n  linn sync:reset-identity        Remove a copied store's identity; preserve records and deletions\n\nPeer IDs identify store instances, not machines. Use each command with -h for details.\nEach call runs one sync; sync does not run automatically.\nCompleted changes are kept if sync is interrupted. Retry with linn sync.\nIf an error asks you to rebuild the index, run linn index:rebuild."
+        after_help = "Manage sync:\n  linn sync:pair                  Create or redeem an invitation (-y confirms the notice)\n  linn sync:status [--check]      Show sync status; optionally check connections\n  linn sync:revoke <peer-id>      Permanently remove a peer using its full ID\n  linn sync:leave                 Stop syncing locally and leave the mesh\n  linn sync:reset-identity        Remove a copied store's identity; preserve records and deletions\n\nPeer IDs identify store instances, not machines. Use each command with -h for details.\nEach call runs one sync; sync does not run automatically.\nSet LINN_SYNC_DETAILS=1 to see traversal progress and individual routes.\nCompleted changes are kept if sync is interrupted. Retry with linn sync.\nIf an error asks you to rebuild the index, run linn index:rebuild."
     )]
     Sync,
     #[command(

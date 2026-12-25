@@ -217,6 +217,10 @@ pub(super) fn offer_sync() -> Result<bool> {
 
 const PAIR_NOTICE: &str = "An invitation authorizes merging both entire stores and their meshes, including offline members. Share it only with a trusted peer. Pairing does not itself transfer records.";
 
+fn sync_details() -> bool {
+    std::env::var_os("LINN_SYNC_DETAILS").is_some_and(|value| value == "1")
+}
+
 // @ref LLP 0009#transient-progress
 pub(super) struct ProgressRenderer {
     last: Option<String>,
@@ -224,6 +228,7 @@ pub(super) struct ProgressRenderer {
     drawn: Option<std::time::Instant>,
     columns: Option<usize>,
     human: bool,
+    details: bool,
     interactive: bool,
     active: bool,
     message: Option<(u8, String)>,
@@ -232,7 +237,9 @@ pub(super) struct ProgressRenderer {
 }
 impl Default for ProgressRenderer {
     fn default() -> Self {
-        Self::new(super::presentation::current().err.0)
+        let mut renderer = Self::new(super::presentation::current().err.0);
+        renderer.details = sync_details();
+        renderer
     }
 }
 impl ProgressRenderer {
@@ -243,6 +250,7 @@ impl ProgressRenderer {
             drawn: None,
             columns: None,
             human: interactive,
+            details: false,
             interactive,
             active: false,
             message: None,
@@ -275,14 +283,14 @@ impl ProgressRenderer {
                 if job.indexing {
                     u8::MAX
                 } else {
-                    (if self.human {
+                    (if !self.details {
                         human_phase(job)
                     } else {
                         job.phase
                     }) as u8
                         + 1
                 },
-                if self.human {
+                if !self.details {
                     human_progress_line(job)
                 } else {
                     progress_line(job)
@@ -388,10 +396,12 @@ impl ProgressRenderer {
         } else {
             // A resize ends animation, but keep the human format and avoid
             // logging each subsequent counter update or spinner frame.
-            if self.human && self.phase == Some(phase) {
+            if !self.details && self.phase == Some(phase) {
                 return Ok(());
             }
-            if self.human && phase == u8::MAX && std::mem::replace(&mut self.indexing_logged, true)
+            if !self.details
+                && phase == u8::MAX
+                && std::mem::replace(&mut self.indexing_logged, true)
             {
                 return Ok(());
             }
@@ -566,7 +576,7 @@ fn counted(count: usize, singular: &str, plural: &str) -> String {
 }
 
 fn summary(report: &crate::mesh::jobs::Report) -> String {
-    let mut text = if report.cohort.is_empty() {
+    let mut text = if report.cohort.is_empty() && report.complete {
         "Sync complete: no enrolled peers to sync with.".into()
     } else if report.complete {
         format!(
@@ -619,16 +629,26 @@ fn summary(report: &crate::mesh::jobs::Report) -> String {
             }
         ));
     }
+    text.push_str(&format!(
+        "\n{} {} sent.",
+        report.sent,
+        if report.sent == 1 {
+            "change"
+        } else {
+            "changes"
+        }
+    ));
     text
 }
 fn render_report(report: &crate::mesh::jobs::Report) -> Result<()> {
     let style = super::presentation::current().out;
-    let text = if style.0 {
+    let details = sync_details();
+    let text = if !details {
         human_summary(report)
     } else {
         summary(report)
     };
-    let complete = report.complete || report.cohort.is_empty();
+    let complete = report.complete;
     let label = if complete {
         "Sync complete"
     } else if report.unavailable_only() {
@@ -648,96 +668,116 @@ fn render_report(report: &crate::mesh::jobs::Report) -> Result<()> {
         &text[label.len()..]
     );
     if !report.complete {
-        for peer in &report.cohort {
-            let collected = report.collected.contains(peer);
-            let distributed = report.distributed.contains(peer);
-            if (!collected || !distributed)
-                && (!style.0 || !report.failures.iter().any(|f| &f.peer == peer))
-            {
-                let peer = crate::mesh::names::reference(peer, &report.names);
-                if style.0 {
-                    eprintln!(
-                        "Sync unfinished: receiving {}; sharing {} ({peer})",
-                        if collected { "complete" } else { "incomplete" },
-                        if distributed {
-                            "complete"
-                        } else {
-                            "incomplete"
-                        }
-                    );
-                    continue;
-                }
-                eprintln!(
-                    "Peer ID {peer}: collection {}; distribution {}.",
-                    if collected {
-                        "complete"
-                    } else {
-                        "not completed"
-                    },
+        report_diagnostics(
+            report,
+            super::presentation::current().err,
+            details,
+            &mut std::io::stderr().lock(),
+        )?;
+    }
+    Ok(())
+}
+
+fn report_diagnostics(
+    report: &crate::mesh::jobs::Report,
+    err: super::presentation::Style,
+    details: bool,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
+    for peer in &report.cohort {
+        let collected = report.collected.contains(peer);
+        let distributed = report.distributed.contains(peer);
+        if (!collected || !distributed)
+            && (details || !report.failures.iter().any(|f| &f.peer == peer))
+        {
+            let peer = crate::mesh::names::reference(peer, &report.names);
+            if !details {
+                writeln!(
+                    out,
+                    "Sync unfinished: receiving {}; sharing {} ({peer})",
+                    if collected { "complete" } else { "incomplete" },
                     if distributed {
                         "complete"
                     } else {
-                        "not completed"
+                        "incomplete"
                     }
-                );
-            }
-        }
-        let mut unreachable = std::collections::HashSet::new();
-        for failure in &report.failures {
-            if style.0 {
-                if failure.kind == crate::mesh::failure::Kind::Offline
-                    && !unreachable.insert(&failure.peer)
-                {
-                    continue;
-                }
-                let err = super::presentation::current().err;
-                let text = styled_failure(err, failure);
-                if let Some(name) = crate::mesh::names::label(&failure.peer, &report.names) {
-                    eprintln!("{name}: {text}");
-                } else {
-                    eprintln!("{text}");
-                }
+                )?;
                 continue;
             }
-            let kind = serde_json::to_value(failure.kind).expect("failure kind serializes");
-            eprintln!(
-                "Peer ID {} — {} [{}]: {}",
-                crate::mesh::names::reference(&failure.peer, &report.names),
-                phase_name(failure.phase),
-                kind.as_str().unwrap(),
-                failure.message
-            );
-            use crate::mesh::failure::Kind;
-            match failure.kind {
-                Kind::Publication => {
-                    eprintln!(
-                        "{}",
-                        guidance("Repair publication with linn index:rebuild before retrying.")
-                    )
+            writeln!(
+                out,
+                "Peer ID {peer}: collection {}; distribution {}.",
+                if collected {
+                    "complete"
+                } else {
+                    "not completed"
+                },
+                if distributed {
+                    "complete"
+                } else {
+                    "not completed"
                 }
-                Kind::Version => {
-                    eprintln!("Use compatible Linn versions on both peers before retrying.")
-                }
-                Kind::Authentication | Kind::Conflict => eprintln!(
-                    "{}",
-                    guidance(
-                        "Inspect enrollment with linn sync:status; resolve the authorization or history conflict before retrying."
-                    )
-                ),
-                _ => (),
-            }
+            )?;
         }
-        eprintln!(
-            "{}",
-            if style.0 {
-                guidance("Changes kept. Retry with linn sync when peers are available.")
-            } else {
-                guidance(
-                    "Accepted partial progress is durable. Retry with linn sync when peers are available.",
-                )
-            }
-        );
     }
+    let mut unreachable = std::collections::HashSet::new();
+    for failure in &report.failures {
+        if !details {
+            if failure.kind == crate::mesh::failure::Kind::Offline
+                && !unreachable.insert(&failure.peer)
+            {
+                continue;
+            }
+
+            let text = styled_failure(err, failure);
+            if let Some(name) = crate::mesh::names::label(&failure.peer, &report.names) {
+                writeln!(out, "{name}: {text}")?;
+            } else {
+                writeln!(out, "{text}")?;
+            }
+            continue;
+        }
+        let kind = serde_json::to_value(failure.kind).expect("failure kind serializes");
+        writeln!(
+            out,
+            "Peer ID {} — {} [{}]: {}",
+            crate::mesh::names::reference(&failure.peer, &report.names),
+            phase_name(failure.phase),
+            kind.as_str().unwrap(),
+            failure.message
+        )?;
+        use crate::mesh::failure::Kind;
+        match failure.kind {
+            Kind::Publication => writeln!(
+                out,
+                "{}",
+                guidance("Repair publication with linn index:rebuild before retrying.")
+            )?,
+            Kind::Version => writeln!(
+                out,
+                "Use compatible Linn versions on both peers before retrying."
+            )?,
+            Kind::Authentication | Kind::Conflict => writeln!(
+                out,
+                "{}",
+                guidance(
+                    "Inspect enrollment with linn sync:status; resolve the authorization or history conflict before retrying."
+                )
+            )?,
+            _ => (),
+        }
+    }
+    writeln!(
+        out,
+        "{}",
+        if !details {
+            guidance("Changes kept. Retry with linn sync when peers are available.")
+        } else {
+            guidance(
+                "Accepted partial progress is durable. Retry with linn sync when peers are available.",
+            )
+        }
+    )?;
     Ok(())
 }
 
@@ -1305,6 +1345,61 @@ mod tests {
         assert!(text.starts_with("Sync incomplete\n"));
         assert!(text.contains("1 change applied, 0 changes sent."));
         assert!(!text.contains("up to date"));
+    }
+
+    #[test]
+    fn compact_sync_is_independent_of_stream_color_and_counter_updates() {
+        use crate::mesh::{failure::Kind, jobs::Failure, status::Progress};
+        let mut job = Job {
+            id: String::new(),
+            phase: Phase::Collecting,
+            sharing_started: false,
+            indexing: false,
+            report: Report {
+                cohort: vec!["local".into(), "remote".into()],
+                collected: vec!["local".into()],
+                distributed: vec!["local".into()],
+                failures: [Phase::Collecting, Phase::Distributing]
+                    .into_iter()
+                    .map(|phase| Failure {
+                        peer: "remote".into(),
+                        phase,
+                        kind: Kind::Offline,
+                        message: "offline".into(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        };
+        for color in [false, true] {
+            let mut output = Vec::new();
+            report_diagnostics(
+                &job.report,
+                super::super::presentation::Style(color),
+                false,
+                &mut output,
+            )
+            .unwrap();
+            let text = String::from_utf8(output).unwrap();
+            assert_eq!(text.contains('\x1b'), color);
+            assert_eq!(text.matches("remote").count(), 1);
+            assert!(text.contains("Changes kept"));
+        }
+        for details in [false, true] {
+            let mut renderer = ProgressRenderer::new(false);
+            renderer.details = details;
+            let mut output = Vec::new();
+            for received in [239, 256, 555] {
+                job.report.received = received;
+                let (phase, line) = renderer.format_progress(&Progress::Sync(job.clone()));
+                renderer
+                    .draw(&line, phase, std::time::Instant::now(), None, &mut output)
+                    .unwrap();
+            }
+            let text = String::from_utf8(output).unwrap();
+            assert_eq!(text.lines().count(), if details { 3 } else { 1 });
+            assert_eq!(text.contains("includes this peer"), details);
+        }
     }
 
     #[test]
