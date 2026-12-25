@@ -2049,7 +2049,8 @@ and recovery actions,
 and explain durable partial progress. Membership-operation results explain the
 outcome, affected peer/invitation where available and whether a first sync ran.
 An accepted interactive first sync uses the same diagnostics and timing controls
-as an explicit sync. Suppress manual retry instructions while starting it.
+as an explicit sync. Print the paired store's identity and, in plain text,
+the membership revision before starting it. Suppress manual retry instructions while starting it.
 JSON diagnostics describe the operation that failed. A connection check
 never implies record exchange, and a failed start has no transfer report.
 When no first-sync result exists, suggest `linn sync` without claiming that records

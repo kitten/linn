@@ -656,15 +656,17 @@ pub async fn run() -> Result<i32> {
     if let Some(mut output) = reply.output {
         bundle::write_output(&mut output, output_path)?;
     }
-    let joined = matches!(
-        &reply.value,
-        crate::application::Value::Mesh(crate::mesh::pairing::Output::Changed {
+    if first_sync.is_none()
+        && !args.json
+        && let crate::application::Value::Mesh(crate::mesh::pairing::Output::Changed {
             operation: crate::mesh::pairing::Change::Paired,
+            status,
             ..
-        })
-    );
-    if joined && first_sync.is_none() && !args.json && mesh::offer_sync()? {
+        }) = &reply.value
+        && mesh::offer_sync()?
+    {
         mesh::paired(true)?;
+        mesh::membership(status)?;
         let reply = progress
             .execute(
                 &path,

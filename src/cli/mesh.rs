@@ -1056,6 +1056,22 @@ fn mesh_diagnostic(output: &Output, json: bool) -> Option<String> {
     }
 }
 
+pub(super) fn membership(status: &crate::mesh::pairing::Status) -> Result<()> {
+    let style = super::presentation::current().out;
+    if let Some(endpoint) = &status.endpoint {
+        outln!(
+            "{}",
+            local_peer_heading(style, endpoint, &status.names, false)
+        );
+    }
+    if let Some(head) = &status.head
+        && !style.0
+    {
+        outln!("Membership revision: {head}");
+    }
+    Ok(())
+}
+
 pub(super) fn paired(starting: bool) -> Result<()> {
     let style = super::presentation::current().out;
     outln!(
@@ -1286,17 +1302,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     else { outln!("{}",guidance("This store's identity and local enrollment were removed. Records and deletions were preserved. Enroll as a new peer with linn sync:pair.")); }
                 },
             }
-            if let Some(endpoint) = status.endpoint {
-                outln!(
-                    "{}",
-                    local_peer_heading(style, &endpoint, &status.names, false)
-                );
-            }
-            if let Some(head) = status.head
-                && !style.0
-            {
-                outln!("Membership revision: {head}");
-            }
+            membership(&status)?;
             if let Some(report) = initial_sync {
                 render_report(&report)?;
             }

@@ -938,6 +938,14 @@ fn accepted_interactive_sync_prints_one_timing_and_no_manual_start_hint() {
     assert!(output.status.success(), "{out} {err}");
     assert_eq!(err.matches("linn sync timing:").count(), 1, "{err}");
     assert!(!out.contains("to exchange records and deletions"), "{out}");
+    let status = destination.ok(&["sync:status", "--json"], None);
+    let peer = status["endpoint"].as_str().unwrap();
+    let head = status["head"].as_str().unwrap();
+    let identity = format!("This store's peer ID: {peer}");
+    let revision = format!("Membership revision: {head}");
+    assert_eq!(out.matches(&identity).count(), 1, "{out}");
+    assert_eq!(out.matches(&revision).count(), 1, "{out}");
+    assert!(out.find(&identity).unwrap() < out.find("Sync complete").unwrap());
     assert_eq!(out.matches("Sync complete").count(), 1, "{out}");
     assert_eq!(
         destination.ok(&["show", added["record"].as_str().unwrap(), "--json"], None)["text"],
