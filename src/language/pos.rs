@@ -60,7 +60,7 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                "SELECT value FROM projections WHERE key='pos-pair-lookup-v1'",
+                "SELECT value FROM projections WHERE key='pos-pair-lookup-v1' AND typeof(value)='blob'",
                 (),
             )
             .await?;
@@ -414,7 +414,7 @@ struct NominalRelation {
 const POS_IDENTITY: &str = "nlprule-0.6.4:e2b51e506aede495268ee05dee0b97956e768107f5bb5891585144a5ff2fd773:english-nominal-v2-protected-atoms:markdown-units-v1:sqlite-unicode61-v1";
 impl Store {
     pub(crate) async fn pos_base_certified(&self) -> Result<bool> {
-        let mut rows=self.db.query("SELECT b.value,t.value FROM projections b JOIN projections t ON t.key='record-totals-v1' WHERE b.key='replica-base-v1'",()).await?;
+        let mut rows=self.db.query("SELECT b.value,t.value FROM projections b JOIN projections t ON t.key='record-totals-v1' WHERE b.key='replica-base-v1' AND typeof(b.value)='blob' AND typeof(t.value)='blob'",()).await?;
         let Some(row) = rows.next().await? else {
             return Ok(false);
         };

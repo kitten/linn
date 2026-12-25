@@ -10,7 +10,7 @@ impl Store {
             .query(
                 "SELECT t.value,p.value,(SELECT count(*) FROM block_order)
              FROM projections t JOIN projections p ON p.key='replica-base-v1'
-             WHERE t.key='record-totals-v1'",
+             WHERE t.key='record-totals-v1' AND typeof(t.value)='blob' AND typeof(p.value)='blob'",
                 (),
             )
             .await?;

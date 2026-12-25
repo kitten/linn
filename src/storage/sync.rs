@@ -156,7 +156,7 @@ impl Additions {
     async fn check_base(db: &Connection, lexical_verified: bool) -> Result<bool> {
         let mut rows = db
             .query(
-                "SELECT s.value,c.value,d.value FROM projections s
+                "SELECT s.value,c.value FROM projections s
              JOIN projections d ON d.key='replica-coverage-v1'
              JOIN projections c ON c.key='record-read-v1'
              JOIN projections m ON m.key='block-model-v1' AND m.value=?
@@ -164,7 +164,7 @@ impl Additions {
              JOIN projections v ON v.key='validity'
              JOIN projections t ON t.key='record-totals-v1' AND t.value=s.value
              JOIN projections b ON b.key='basenames-v1' AND b.value=s.value
-             WHERE s.key='structure'",
+             WHERE s.key='structure' AND typeof(s.value)='blob' AND typeof(c.value)='blob' AND d.value=c.value",
                 [crate::language::embedding::ARTIFACT_MODEL.as_bytes()],
             )
             .await?;
@@ -173,7 +173,6 @@ impl Additions {
         };
         let generation: Vec<u8> = row.get(0)?;
         let catalog: Vec<u8> = row.get(1)?;
-        let certificate: Vec<u8> = row.get(2)?;
         let Ok((2, stamp, _, _)) = serde_json::from_slice::<(u8, Vec<u8>, usize, usize)>(&catalog)
         else {
             return Ok(false);
@@ -185,9 +184,6 @@ impl Additions {
         }
         drop(row);
         drop(rows);
-        if certificate != catalog {
-            return Ok(false);
-        }
         if lexical_verified {
             return Ok(true);
         }
@@ -1676,6 +1672,40 @@ mod schema_tests {
                     },
                     "{mode}: {damage}"
                 );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn untyped_publication_markers() {
+        for key in [
+            "pos-pair-lookup-v1",
+            "replica-base-v1",
+            "replica-coverage-v1",
+        ] {
+            for bad in ["'bad'", "123", "1.5"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("marker.db");
+                let r = Replica::open(&path).await.unwrap();
+                r.apply(
+                    &item_with_body("a", "We use a local cache for fast access."),
+                    None,
+                )
+                .await
+                .unwrap();
+                r.finish().await.unwrap();
+                let damage = format!("UPDATE projections SET value={bad} WHERE key=?");
+                assert_eq!(r.db.execute(&damage, [key]).await.unwrap(), 1);
+                let store = Store::open(&path).await.unwrap();
+                store.integrity().await.unwrap();
+                assert_eq!(r.db.execute(&damage, [key]).await.unwrap(), 1);
+                r.apply(&item("b"), None).await.unwrap();
+                r.finish().await.unwrap();
+                store.integrity().await.unwrap();
+                assert_eq!(r.db.execute(&damage, [key]).await.unwrap(), 1);
+                let mut store = Store::open(&path).await.unwrap();
+                store.forget("b").await.unwrap();
+                store.integrity().await.unwrap();
             }
         }
     }
