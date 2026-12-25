@@ -282,6 +282,11 @@ pub trait FromValue {
 
 impl FromValue for crate::Value {
     fn from_sql(val: libsql_sys::Value) -> Result<Self> {
+        // The infallible Value conversion assumes valid UTF-8. A local
+        // database can also contain arbitrary bytes cast to TEXT.
+        if matches!(val.value_type(), ValueType::Text) {
+            return String::from_sql(val).map(Value::Text);
+        }
         Ok(val.into())
     }
 }
