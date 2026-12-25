@@ -1,6 +1,7 @@
 //! @ref LLP 0001#original-bytes
 pub mod bundle;
 mod catalog;
+mod incremental;
 pub mod listing;
 pub mod mesh;
 mod migrations;
@@ -528,7 +529,7 @@ impl Store {
             timing.mark("section-ids-read-map");
         }
         timing.mark("vectors-deferred");
-        st.statistics_timed(&mut timing, 0).await?;
+        st.statistics_timed(&mut timing, false).await?;
         if projected {
             snapshot.rollback().await?;
             if st.structure_stamp == structure_version() {
@@ -1301,8 +1302,10 @@ impl Store {
             return Ok(());
         }
         drop(rows);
-        self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
-            .await?;
+        if additions.is_none() {
+            self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
+                .await?;
+        }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         if additions.is_none() {
@@ -2453,11 +2456,22 @@ impl Store {
         reuse_pos: bool,
         additions: Option<&sync::Additions>,
     ) -> Result<()> {
-        self.materialize_records().await?;
-        self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
-            .await?;
-        let new = self.validate_rebuild_records().await?;
-        self.make_publication_rows(additions);
+        let mut prior = if additions.is_some() {
+            self.replica_base().await?
+        } else {
+            None
+        };
+        let new = if let (Some(delta), Some(old)) = (additions, prior.as_mut()) {
+            self.merge_originals(delta, old).await?;
+            BTreeSet::new()
+        } else {
+            self.materialize_records().await?;
+            self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
+                .await?;
+            let new = self.validate_rebuild_records().await?;
+            self.make_publication_rows(additions);
+            new
+        };
         self.block_count = self.rows.len();
         self.validity = Validity::project(&self.records.values().cloned().collect::<Vec<_>>());
         self.vectors.clear();
@@ -2478,7 +2492,7 @@ impl Store {
         }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        let annotations = if reuse_pos {
+        let annotations = if reuse_pos && prior.is_none() {
             self.sync_annotations().await?
         } else {
             HashMap::new()
@@ -2566,19 +2580,30 @@ impl Store {
         self.confidences.clear();
         self.form_cache = None;
         self.beam_cache = None;
-        self.statistics_timed(&mut StartupTiming::new(), 0).await?;
+        self.statistics_timed(&mut StartupTiming::new(), prior.is_some())
+            .await?;
         self.navigation_timed(&mut StartupTiming::new(), additions);
         self.persist_structure(additions).await?;
-        self.prepare_fallback_artifacts().await?;
-        self.publish_pos_with(Some(annotations), additions.is_some())
+        let incremental = prior.is_some();
+        if let Some(prior) = prior {
+            self.extend_fallbacks(prior).await?;
+        } else {
+            self.prepare_fallback_artifacts().await?;
+        }
+        self.publish_pos_with(Some(annotations), additions.is_some(), incremental)
             .await?;
         self.publish_catalog(additions).await?;
         self.complete_publication().await
     }
     async fn statistics(&mut self) -> Result<()> {
-        self.statistics_timed(&mut StartupTiming::new(), 0).await
+        self.statistics_timed(&mut StartupTiming::new(), false)
+            .await
     }
-    async fn statistics_timed(&mut self, timing: &mut StartupTiming, stable: usize) -> Result<()> {
+    async fn statistics_timed(
+        &mut self,
+        timing: &mut StartupTiming,
+        incremental: bool,
+    ) -> Result<()> {
         self.memo_query = None;
         self.porter_cache.clear();
         self.porter_probes.clear();
@@ -2617,29 +2642,10 @@ impl Store {
             }
         }
         timing.mark("fts-column-lengths");
-        if stable != 0 {
-            // Filtering by first occurrence preserves the relative order of
-            // terms seen in the prefix. Count only their unshifted postings.
-            let mut rows = self
-                .db
-                .query(
-                    "SELECT n.surface,(SELECT count(*) FROM nav_block_words w
-                   WHERE w.word=s.word AND w.block<=?1)
-                 FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
-                    [stable as i64],
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let count = row.get::<i64>(1)? as usize;
-                if count > 0 {
-                    let word: String = row.get(0)?;
-                    self.word_order.push(word.clone());
-                    self.df.insert(word, count);
-                }
-            }
-        }
-        if !self.structure_lazy {
-            for b in self.rows.values().skip(stable) {
+        if incremental {
+            self.extend_dictionary().await?;
+        } else {
+            for b in self.rows.values() {
                 let mut seen = HashSet::new();
                 for w in query::surface(&format!("{} {}", b.heading, b.text)) {
                     if seen.insert(w.clone()) {

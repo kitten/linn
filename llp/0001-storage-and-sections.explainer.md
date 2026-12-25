@@ -528,6 +528,9 @@ candidate filtering, ordering, limits, scoring, matrix construction and card
 assembly. Block IDs follow record and original start, starting at one.
 Navigation section IDs follow record and ordinal, starting at zero. Forget
 removes the erased mapping. Rebuild regenerates identity order.
+Version 14 indexes IDs of Markdown link sources and invalidates the replica
+reuse marker on annotation and fallback writes. Existing stores establish that
+marker at their next successful full publication.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 
@@ -684,6 +687,10 @@ annotation has the wrong storage type or cannot be decoded, regenerate it from
 the original bytes. Propagate database errors and original validation failures. Discard the
 temporary mapping with the publication. Explicit rebuild and legacy pending
 recovery recompute annotations. Forget need not retag surviving documents.
+An intact replica-base-v1 marker certifies the prior publication's POS identity,
+generation and validated unit boundaries. When additions preserve physical
+keys, prepare only new annotations and advance the generation on retained rows.
+Loss of this marker requires revalidation before reuse.
 Normal open neither tags the corpus nor loads a global POS map. Candidate reads
 require matching body, structural generation and exact resource/mapping identity.
 Resource or grammar changes require explicit rebuild, never silent query-time
@@ -920,6 +927,15 @@ secure-delete segments before commit. Gaps, erasure, legacy recovery,
 incompatible markers and explicit rebuild take the full construction path.
 Preserve first-occurrence surface order, lifecycle eligibility (including
 earlier targets), expiry totals, trees, links and global fallback projections.
+With a certified base, read existing headers and block metadata, parse only
+inserted originals and load old link sources by the partial index to resolve
+new targets. Merge prior surface counts and first-block order with new surface
+occurrences. Resolve eligibility, trees and expiry against the complete
+metadata. Merge forms and sentence occurrences by canonical block, preserving
+within-block order and duplicates. Reuse exact form and beam rows by input
+text, and sentence dictionary rows by immutable block occurrence. Recompute
+form document frequencies, section means, beam eligibility and dictionary
+ordinals. Missing or incompatible bases require ordinary reconstruction.
 Fallback and section-mean publications independently check the same model identity
 and the structural generation. Changing the model therefore requires a rebuild,
 not a startup corpus scan or an implicit lifecycle reprojection.

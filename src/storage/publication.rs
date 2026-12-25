@@ -243,6 +243,11 @@ impl Store {
     pub(super) async fn complete_publication(&self) -> Result<()> {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
+        tx.execute(
+            "INSERT OR REPLACE INTO projections VALUES('replica-base-v1',?)",
+            [self.pair_lookup_identity()?],
+        )
+        .await?;
         tx.execute("DELETE FROM sync_state WHERE key='pending'", ())
             .await?;
         tx.commit().await?;

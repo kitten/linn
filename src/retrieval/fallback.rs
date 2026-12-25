@@ -35,7 +35,81 @@ impl std::ops::Deref for Forms {
         &self.metadata
     }
 }
+use crate::retrieval::similarity::Matrix;
+pub(crate) struct Previous {
+    pub(crate) ids: HashMap<usize, usize>,
+    forms: (Vec<Form>, Matrix),
+    beam: (Vec<String>, Matrix),
+    sentences: (SentenceDictionary, Matrix),
+}
 impl Store {
+    pub(crate) async fn previous_fallbacks(&self, count: usize) -> Result<Option<Previous>> {
+        let Some(forms) = self.fallback_artifact::<Vec<Form>>("forms").await? else {
+            return Ok(None);
+        };
+        let Some(beam) = self.fallback_artifact::<Vec<String>>("beam").await? else {
+            return Ok(None);
+        };
+        let Some(sentences) = self
+            .fallback_artifact::<SentenceDictionary>(SENTENCE_DICTIONARY)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let valid = |id: &usize| (1..=count).contains(id);
+        if forms.0.len() != forms.1.row_count()
+            || beam.0.len() != beam.1.row_count()
+            || !forms.0.iter().all(|f| f.rows.iter().all(valid))
+            || sentences.0.blocks.len() != sentences.0.order.len()
+            || !sentences.0.blocks.iter().all(valid)
+            || sentences
+                .0
+                .order
+                .iter()
+                .any(|i| *i as usize >= sentences.1.row_count())
+        {
+            return Ok(None);
+        }
+        Ok(Some(Previous {
+            ids: HashMap::new(),
+            forms,
+            beam,
+            sentences,
+        }))
+    }
+    pub(crate) async fn extend_fallbacks(&mut self, old: Previous) -> Result<()> {
+        self.form_cache = Some(self.build_forms(Some(&old))?);
+        let proposals = self.beam_proposals();
+        let saved = old
+            .beam
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.as_str(), old.beam.1.row(i)))
+            .collect();
+        let matrix = Matrix::owned(self.encode_missing(&proposals, &saved)?);
+        self.beam_cache = Some(std::sync::Arc::new(crate::storage::BeamCache {
+            proposals,
+            matrix,
+        }));
+        // Retained blocks have no body loaded. The ordinary sentence splitter
+        // therefore only contributes occurrences from the inserted blocks.
+        let new = self.sentence_data().await?;
+        let (meta, dictionary) = old.sentences;
+        let mut occurrences: Vec<_> = meta
+            .blocks
+            .iter()
+            .zip(meta.order)
+            .map(|(id, index)| (old.ids[id], dictionary.row(index as usize)))
+            .collect();
+        occurrences.extend(new.0.iter().enumerate().map(|(i, id)| (*id, new.1.row(i))));
+        occurrences.sort_by_key(|(id, _)| *id);
+        let blocks = occurrences.iter().map(|(id, _)| *id).collect();
+        let (dictionary, order) =
+            Matrix::dictionary_rows(occurrences.into_iter().map(|(_, v)| v), 512);
+        self.publish_prepared_fallbacks(SentenceDictionary { blocks, order }, dictionary)
+            .await
+    }
     async fn checklist(&mut self, card: &Card, q: &str, hyphens: bool) -> Result<bool> {
         let Some(b) = self.rows.get(&card.section) else {
             return Ok(false);
@@ -202,6 +276,11 @@ impl Store {
             self.form_cache = Some(forms.clone());
             return Ok(forms);
         }
+        let forms = self.build_forms(None)?;
+        self.form_cache = Some(forms.clone());
+        Ok(forms)
+    }
+    fn build_forms(&mut self, prior: Option<&Previous>) -> Result<std::sync::Arc<Forms>> {
         let tricky: &Regex = {
             static REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
                 Regex::new(r"[A-Za-z]+(?:[_-][A-Za-z0-9]+)+|[A-Za-z][A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]*\d[A-Za-z0-9]*").unwrap()
@@ -209,7 +288,32 @@ impl Store {
             &REGEX
         };
         let mut forms = BTreeMap::<String, (Vec<String>, Vec<usize>, usize)>::new();
+        let mut retained = BTreeMap::<usize, Vec<&Form>>::new();
+        let mut vectors = HashMap::new();
+        if let Some(old) = prior {
+            let mut ordered: Vec<_> = old.forms.0.iter().enumerate().collect();
+            ordered.sort_by_key(|(_, f)| f.order);
+            for (index, f) in ordered {
+                vectors.insert(f.text.as_str(), old.forms.1.row(index));
+                for &id in &f.rows {
+                    retained.entry(old.ids[&id]).or_default().push(f);
+                }
+            }
+        }
         for b in self.rows.values() {
+            if let Some(old) = retained.remove(&b.id) {
+                for f in old {
+                    let order = forms.len();
+                    forms
+                        .entry(f.text.clone())
+                        .or_insert_with(|| (f.pieces.clone(), vec![], order))
+                        .1
+                        .push(b.id);
+                }
+            }
+            if b.text.is_empty() && prior.is_some() {
+                continue;
+            }
             for m in tricky.find_iter(&format!("{} {}", b.heading, b.text)) {
                 let term = m.as_str().to_lowercase();
                 if term.len() < 5 {
@@ -231,11 +335,7 @@ impl Store {
             }
         }
         let texts: Vec<_> = forms.keys().cloned().collect();
-        let vectors = if texts.is_empty() {
-            Vec::new()
-        } else {
-            self.encoder()?.batch(&texts)
-        };
+        let vectors = self.encode_missing(&texts, &vectors)?;
         let forms = std::sync::Arc::new(Forms {
             matrix: crate::retrieval::similarity::Matrix::owned(vectors).into(),
             metadata: forms
@@ -256,7 +356,6 @@ impl Store {
                 })
                 .collect(),
         });
-        self.form_cache = Some(std::sync::Arc::clone(&forms));
         Ok(forms)
     }
     async fn form_vectors<'a>(
@@ -276,6 +375,30 @@ impl Store {
         }
         Ok(forms.matrix.get().unwrap())
     }
+    fn beam_proposals(&self) -> Vec<String> {
+        self.word_order
+            .iter()
+            .filter(|w| {
+                w.chars().all(char::is_alphabetic) && w.chars().count() > 2 && self.idf(w) >= 2.5
+            })
+            .cloned()
+            .collect()
+    }
+    fn encode_missing(
+        &mut self,
+        texts: &[String],
+        saved: &HashMap<&str, &[f32]>,
+    ) -> Result<Vec<Vec<f32>>> {
+        let mut rows = Vec::with_capacity(texts.len());
+        for text in texts {
+            rows.push(if let Some(row) = saved.get(text.as_str()) {
+                row.to_vec()
+            } else {
+                self.encoder()?.encode(text)
+            });
+        }
+        Ok(rows)
+    }
     async fn beam_data(&mut self) -> Result<std::sync::Arc<crate::storage::BeamCache>> {
         if self.beam_cache.is_none() {
             let (proposals, matrix) =
@@ -283,21 +406,8 @@ impl Store {
                     cached
                 } else {
                     self.load_surface_dictionary().await?;
-                    let proposals: Vec<_> = self
-                        .word_order
-                        .iter()
-                        .filter(|w| {
-                            w.chars().all(char::is_alphabetic)
-                                && w.chars().count() > 2
-                                && self.idf(w) >= 2.5
-                        })
-                        .cloned()
-                        .collect();
-                    let vectors = if proposals.is_empty() {
-                        Vec::new()
-                    } else {
-                        self.encoder()?.batch(&proposals)
-                    };
+                    let proposals = self.beam_proposals();
+                    let vectors = self.encode_missing(&proposals, &HashMap::new())?;
                     let matrix = crate::retrieval::similarity::Matrix::owned(vectors);
                     (proposals, matrix)
                 };
@@ -689,20 +799,31 @@ impl Store {
         if !self.legacy_fallback_artifacts_ready().await? {
             self.materialize_structure().await?;
         }
+        let sentences = self.sentence_data().await?;
+        let (dictionary, order) = sentences.1.dictionary();
+        self.publish_prepared_fallbacks(
+            SentenceDictionary {
+                blocks: sentences.0.clone(),
+                order,
+            },
+            dictionary,
+        )
+        .await
+    }
+    async fn publish_prepared_fallbacks(
+        &mut self,
+        sentences: SentenceDictionary,
+        dictionary: Matrix,
+    ) -> Result<()> {
         let forms = self.forms().await?;
         let beam = self.beam_data().await?;
-        let sentences = self.sentence_data().await?;
         let form_matrix = self.form_vectors(&forms).await?;
-        let (dictionary, order) = sentences.1.dictionary();
         self.publish_fallback_artifacts(&[
             ("forms", serde_json::to_vec(&forms.metadata)?, form_matrix),
             ("beam", serde_json::to_vec(&beam.proposals)?, &beam.matrix),
             (
                 SENTENCE_DICTIONARY,
-                serde_json::to_vec(&SentenceDictionary {
-                    blocks: sentences.0.clone(),
-                    order,
-                })?,
+                serde_json::to_vec(&sentences)?,
                 &dictionary,
             ),
         ])

@@ -159,14 +159,16 @@ impl Additions {
         drop(rows);
         let mut rows = db
             .query(
-                "SELECT count(*),coalesce(max(s.id),0) FROM sections s
-             JOIN vectors v ON v.id=s.id AND v.record=s.record JOIN block_order o ON o.physical=s.id
+                "SELECT count(*),coalesce(max(s.id),0),coalesce(max(o.id),0) FROM sections s
+             JOIN vectors v ON v.id=s.id AND v.record=s.record JOIN block_order o ON o.physical=s.id JOIN nav_blocks n ON n.id=s.id AND n.record=s.record
              WHERE s.id>0 AND typeof(v.emb)='blob' AND length(v.emb)=2048",
                 (),
             )
             .await?;
         let row = rows.next().await?.unwrap();
-        Ok(row.get::<i64>(0)? == blocks as i64 && row.get::<i64>(1)? == blocks as i64)
+        Ok(row.get::<i64>(0)? == blocks as i64
+            && row.get::<i64>(1)? == blocks as i64
+            && row.get::<i64>(2)? == blocks as i64)
     }
 }
 
@@ -755,6 +757,9 @@ mod schema_tests {
             let mut bytes = Vec::new();
             for sql in [
                 "SELECT emb FROM ordered_vectors ORDER BY id",
+                "SELECT CAST(json_array(source,target) AS BLOB) FROM nav_links ORDER BY source,target",
+                "SELECT CAST(json_array(term,ordinal) AS BLOB) FROM beam_terms ORDER BY ordinal",
+                "SELECT emb FROM section_means ORDER BY ordinal",
                 "SELECT data FROM ordered_pos ORDER BY block",
                 "SELECT metadata FROM fallback_artifacts ORDER BY kind",
                 "SELECT data FROM fallback_vectors ORDER BY kind,part",
@@ -777,6 +782,8 @@ mod schema_tests {
                 "CacheKey01",
                 "additional storage words",
                 "original bytes",
+                "writer:author repeated content",
+                "CaseKey01 second sentence",
             ] {
                 pages.push(
                     serde_json::to_value(store.agent(q, &Default::default()).await.unwrap())
@@ -844,6 +851,68 @@ mod schema_tests {
             assert!(before.0 == after.0, "different derived bytes after {id}");
             assert_eq!(before.1, after.1, "different page after {id}");
         }
+        // Multiple overlapping hash ranges without a rebuild between batches.
+        // Include late link targets, duplicate form spellings and sentence rows.
+        for batch in 0..3 {
+            for i in 0..9 {
+                let body = format!(
+                    "# CaseKey01 and alphaBeta{i}\nUnique{} words for this document. A shared second sentence appears here. [guide](target.md)\n## Next\nCaseKey01 has repeated content.",
+                    (b'a' + (9 * batch + i) as u8) as char
+                );
+                let id = format!("{}-{batch}-{i}", &hash(body.as_bytes())[..16]);
+                let envelope = serde_json::json!({"id":id,"body":body,"source_path":if batch==2 && i==1 {"target.md"} else {"source.md"},"writer":"author"}).to_string();
+                let item = Item {
+                    id,
+                    body_hash: Some(hash(body.as_bytes())),
+                    envelope_hash: Some(hash(envelope.as_bytes())),
+                    envelope: Some(envelope),
+                };
+                replica.apply(&item, None).await.unwrap();
+            }
+            replica.finish().await.unwrap();
+        }
+        let mut store = Store::open(&path).await.unwrap();
+        assert!(store.replica_base().await.unwrap().is_some());
+        let mut keys = replica
+            .db
+            .query("SELECT count(*) FROM block_order WHERE id<>physical", ())
+            .await
+            .unwrap();
+        assert!(keys.next().await.unwrap().unwrap().get::<i64>(0).unwrap() > 0);
+        drop(keys);
+        let mut record = replica
+            .db
+            .query(
+                "SELECT record FROM ordered_blocks WHERE id<>0 ORDER BY id LIMIT 1",
+                (),
+            )
+            .await
+            .unwrap();
+        let forgotten: String = record.next().await.unwrap().unwrap().get(0).unwrap();
+        drop(record);
+        drop(store);
+        let before = snapshot(&path).await;
+        let copy = dir.path().join("rebuilt.db");
+        replica
+            .db
+            .execute("VACUUM INTO ?", [copy.to_str().unwrap()])
+            .await
+            .unwrap();
+        Replica::open(&copy).await.unwrap().rebuild().await.unwrap();
+        let rebuilt = snapshot(&copy).await;
+        assert!(before.0 == rebuilt.0, "multi-batch derived bytes");
+        assert_eq!(before.1, rebuilt.1);
+        let mut store = Store::open(&path).await.unwrap();
+        store.forget(&forgotten).await.unwrap();
+        store.integrity().await.unwrap();
+        drop(store);
+        replica.apply(&item("zz"), None).await.unwrap();
+        replica.finish().await.unwrap();
+        let after = snapshot(&path).await;
+        replica.rebuild().await.unwrap();
+        let rebuilt = snapshot(&path).await;
+        assert!(after.0 == rebuilt.0);
+        assert_eq!(after.1, rebuilt.1);
     }
 
     #[tokio::test]

@@ -71,10 +71,17 @@ impl Matrix {
         self.rows == 0
     }
     pub(crate) fn dictionary(&self) -> (Self, Vec<u32>) {
+        Self::dictionary_rows((0..self.rows).map(|i| self.row(i)), self.columns)
+    }
+    pub(crate) fn dictionary_rows<'a>(
+        rows: impl Iterator<Item = &'a [f32]>,
+        columns: usize,
+    ) -> (Self, Vec<u32>) {
         let mut unique: std::collections::HashMap<Vec<u32>, u32> = std::collections::HashMap::new();
-        let mut order = Vec::with_capacity(self.rows);
-        for index in 0..self.rows {
-            let bits: &[u32] = bytemuck::cast_slice(self.row(index));
+        let mut order = Vec::with_capacity(rows.size_hint().0);
+        for row in rows {
+            debug_assert_eq!(row.len(), columns);
+            let bits: &[u32] = bytemuck::cast_slice(row);
             let ordinal = if let Some(ordinal) = unique.get(bits) {
                 *ordinal
             } else {
@@ -87,14 +94,14 @@ impl Matrix {
         let mut entries: Vec<_> = unique.into_iter().collect();
         entries.sort_unstable_by_key(|(_, ordinal)| *ordinal);
         let rows = entries.len();
-        let mut values = Vec::with_capacity(rows * self.columns);
+        let mut values = Vec::with_capacity(rows * columns);
         for (bits, _) in entries {
             values.extend(bits.into_iter().map(f32::from_bits));
         }
         (
             Self {
                 values,
-                columns: self.columns,
+                columns,
                 rows,
             },
             order,

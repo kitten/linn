@@ -32,7 +32,7 @@ fn modifier(tags: &[&str]) -> bool {
     nominal(tags) || tags.iter().any(|p| matches!(*p, "JJ" | "JJR" | "JJS"))
 }
 impl Store {
-    fn pair_lookup_identity(&self) -> Result<Vec<u8>> {
+    pub(crate) fn pair_lookup_identity(&self) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(POS_IDENTITY, &self.structure_stamp))?)
     }
 
@@ -316,7 +316,7 @@ impl Store {
         self.prepare_pos().await.map(|_| ())
     }
     async fn prepare_pos(&mut self) -> Result<usize> {
-        self.publish_pos_with(None, false).await
+        self.publish_pos_with(None, false, false).await
     }
 
     // @ref LLP 0001#pos-publication
@@ -356,8 +356,11 @@ impl Store {
         &mut self,
         mut saved: Option<std::collections::HashMap<usize, Vec<u8>>>,
         retained: bool,
+        incremental: bool,
     ) -> Result<usize> {
-        self.materialize_structure().await?;
+        if !incremental {
+            self.materialize_structure().await?;
+        }
         let mut prepared = Vec::new();
         let mut reused = 0;
         let mut unit_cache =
@@ -366,6 +369,9 @@ impl Store {
             "SELECT data FROM ordered_pos WHERE block=? AND record=? AND body_hash=? AND identity=?",
         ).await?;
         for row in self.rows.values() {
+            if incremental && row.text.is_empty() {
+                continue;
+            }
             let source_units = units(&row.text);
             let previous = if let Some(saved) = &mut saved {
                 saved.remove(&row.id)
