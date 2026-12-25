@@ -1609,7 +1609,12 @@ impl InitialData {
                         .insert(transfer.target.clone(), outcome.revision);
                     report.distributed.push(transfer.target);
                 }
-                peer.phase(&network.node.job.run.id, Phase::Collecting, report);
+                let phase = if report.distributed.is_empty() {
+                    Phase::Collecting
+                } else {
+                    Phase::Distributing
+                };
+                peer.phase(&network.node.job.run.id, phase, report);
             }
             result => self.failures.push((
                 transfer.target,
@@ -1679,6 +1684,12 @@ async fn collect_initial(
                 break;
             };
             let transfer = queue.remove(index).unwrap();
+            if !transfer.upward && report.distributed.is_empty() {
+                // The root has the L1 merge. Final reconciliation independently
+                // filters this round's coverage against the contribution baseline.
+                report.distributed.push(peer.local.clone());
+                peer.phase(&network.node.job.run.id, Phase::Distributing, report);
+            }
             *per_parent
                 .entry((transfer.source.clone(), transfer.upward))
                 .or_default() += 1;
