@@ -233,8 +233,10 @@ impl From<libsql_sys::Value> for Value {
                 if v.is_null() {
                     Value::Null
                 } else {
-                    let v = unsafe { std::ffi::CStr::from_ptr(v as *const std::ffi::c_char) };
-                    let v = v.to_str().unwrap();
+                    // SQLite TEXT may contain embedded NULs. Read the UTF-8 byte
+                    // count after requesting text, while the value is still live.
+                    let v = unsafe { std::slice::from_raw_parts(v.cast::<u8>(), value.bytes() as usize) };
+                    let v = std::str::from_utf8(v).unwrap();
                     Value::Text(v.to_owned())
                 }
             }
@@ -410,8 +412,10 @@ impl<'a> From<libsql_sys::Value> for ValueRef<'a> {
                 if v.is_null() {
                     ValueRef::Null
                 } else {
-                    let v = unsafe { std::ffi::CStr::from_ptr(v as *const std::ffi::c_char) };
-                    ValueRef::Text(v.to_bytes())
+                    // SQLite TEXT may contain embedded NULs. Read the UTF-8 byte
+                    // count after requesting text, while the value is still live.
+                    let v = unsafe { std::slice::from_raw_parts(v.cast::<u8>(), value.bytes() as usize) };
+                    ValueRef::Text(v)
                 }
             }
             ValueType::Blob => {

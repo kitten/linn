@@ -71,6 +71,15 @@ pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub(super) fn validate_id(id: &str) -> crate::error::Result<()> {
+    if id.is_empty() || id.contains('\0') {
+        return Err(crate::error::Error::Invalid(
+            "record ID must be nonempty and contain no NUL".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Record {
     pub fn body_hash(&self) -> String {
         self.stored_body

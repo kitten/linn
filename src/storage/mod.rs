@@ -2360,6 +2360,7 @@ impl Store {
             forgotten.insert(row.get::<String>(0)?);
         }
         for r in records {
+            record::validate_id(&r.id)?;
             if !forgotten.contains(&r.id) {
                 st.reject_staged_id(&r.id).await?;
                 st.records.insert(r.id.clone(), r);
@@ -2370,6 +2371,7 @@ impl Store {
     }
     pub async fn add(&mut self, r: Record) -> Result<()> {
         self.ensure_usable()?;
+        record::validate_id(&r.id)?;
         if self.records.contains_key(&r.id) || self.contains_record(&r.id).await? {
             return Err(Error::Invalid(format!("record {} already exists", r.id)));
         }

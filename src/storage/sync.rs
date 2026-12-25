@@ -99,9 +99,7 @@ pub struct Item {
 }
 impl Item {
     pub(crate) fn validate(&self, scope: Option<&str>) -> Result<Option<Record>> {
-        if self.id.is_empty() {
-            return Err(Error::Invalid("empty sync record ID".into()));
-        }
+        super::record::validate_id(&self.id)?;
         let record = if let Some(envelope) = &self.envelope {
             let r: Record = serde_json::from_str(envelope)?;
             if r.id != self.id
@@ -1119,6 +1117,45 @@ mod schema_tests {
             replica.rebuild().await.unwrap();
             Store::open(&path).await.unwrap().integrity().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn nul_ids_are_rejected_and_sql_text_is_never_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nul.db");
+        let r = Replica::open(&path).await.unwrap();
+        assert!(r.apply(&item("a\0b"), None).await.is_err());
+        assert!(
+            r.apply(
+                &Item {
+                    id: "a\0b".into(),
+                    envelope: None,
+                    envelope_hash: None,
+                    body_hash: None
+                },
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(r.source_snapshot().await.unwrap(), 0);
+        let mut rows =
+            r.db.query("SELECT ?1,CAST(?1 AS BLOB)", ["a\0b"])
+                .await
+                .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), "a\0b");
+        assert!(row.get::<String>(1).is_err());
+        drop(row);
+        drop(rows);
+        let record = serde_json::from_value(
+            serde_json::json!({"id":"a","body":"abc\0def","source_path":"test\0path.md"}),
+        )
+        .unwrap();
+        let store = Store::build(&path, vec![record]).await.unwrap();
+        store.integrity().await.unwrap();
+        r.rebuild().await.unwrap();
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
     }
 
     #[tokio::test]

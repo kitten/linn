@@ -7,7 +7,6 @@ use libsql_sys::ValueType;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::ffi::c_char;
 use std::fmt;
 use std::sync::Arc;
 /// Query result rows.
@@ -339,8 +338,8 @@ impl FromValue for String {
         if ret.is_null() {
             return Err(Error::NullValue);
         }
-        let ret = unsafe { std::ffi::CStr::from_ptr(ret as *const c_char) };
-        let ret = ret.to_str().unwrap();
+        let ret = unsafe { std::slice::from_raw_parts(ret.cast::<u8>(), val.bytes() as usize) };
+        let ret = std::str::from_utf8(ret).map_err(|_| Error::InvalidColumnType)?;
         Ok(ret.to_string())
     }
 }
@@ -362,8 +361,8 @@ impl FromValue for &str {
         if ret.is_null() {
             return Err(Error::NullValue);
         }
-        let ret = unsafe { std::ffi::CStr::from_ptr(ret as *const c_char) };
-        let ret = ret.to_str().unwrap();
+        let ret = unsafe { std::slice::from_raw_parts(ret.cast::<u8>(), val.bytes() as usize) };
+        let ret = std::str::from_utf8(ret).map_err(|_| Error::InvalidColumnType)?;
         Ok(ret)
     }
 }

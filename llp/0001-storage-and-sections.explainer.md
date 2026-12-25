@@ -13,6 +13,11 @@ and store-location settings do not select alternative ingestion behavior.
 
 ## Original bytes
 
+Require nonempty, NUL-free IDs for new records and deletion markers.
+Read existing SQLite TEXT with its UTF-8 byte length, including embedded
+NULs. Preserve original body and envelope bytes. A column type mismatch
+returns an error to the reader.
+
 Original bodies and complete serialized envelopes are immutable. Rebuild inserts
 new records but does not delete and reserialize existing envelopes; their exact
 bytes and hashes survive rebuild and sync (LLP 0008). Before generating index
