@@ -2,6 +2,43 @@
 use super::*;
 
 pub(super) async fn run(
+    job: Job,
+    store: crate::mesh::store::Handle,
+    transport: mesh_driver::Driver,
+) -> (Job, Result<Reply>) {
+    use crate::{diagnostics::sync, mesh::pairing::Command};
+    if !job.caller.diagnostics.sync
+        || !matches!(
+            &job.operation,
+            Operation::Mesh(
+                Command::Sync
+                    | Command::Pair {
+                        initial_sync: true,
+                        ..
+                    }
+            )
+        )
+    {
+        return run_inner(job, store, transport).await;
+    }
+    let timings = sync::Timings::default();
+    let start = std::time::Instant::now();
+    let (job, result) = sync::scope(Some(timings.clone()), run_inner(job, store, transport)).await;
+    let line = timings.line(start.elapsed());
+    let result = match result {
+        Ok(mut reply) => {
+            reply.warnings.push(line);
+            Ok(reply)
+        }
+        Err(err) => {
+            let mut error = crate::error::ApplicationError::new(err, true);
+            error.diagnostics.push(line);
+            Err(error.into())
+        }
+    };
+    (job, result)
+}
+async fn run_inner(
     mut job: Job,
     store: crate::mesh::store::Handle,
     transport: mesh_driver::Driver,
@@ -370,6 +407,7 @@ async fn synchronize(
         if !identity.enabled || identity.pending_leave {
             return Err(Kind::Authentication.error("mesh transport is disabled"));
         }
+        let startup_time=crate::diagnostics::sync::start("startup_and_refresh");
         let preparation = async {
             let peer = transport.ensure().await?;
             match peer {
@@ -406,6 +444,7 @@ async fn synchronize(
             .await?
             .ok_or_else(|| Error::Invalid("peer transport is not running".into()))?;
         startup.verified(&peer, verified_at).await?;
+        drop(startup_time);
         let run = crate::mesh::membership::random_id();
         let sync = peer.clone().sync_started(run.clone(), startup);
         tokio::pin!(sync);

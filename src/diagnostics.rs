@@ -1,9 +1,12 @@
 //! Request-local output controls; never change retrieval algorithms.
+pub(crate) mod sync;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Diagnostics {
     pub startup: bool,
+    #[serde(default)]
+    pub sync: bool,
     pub pos: bool,
     pub trace: bool,
     pub ranks: bool,
@@ -11,6 +14,7 @@ pub struct Diagnostics {
 impl Diagnostics {
     pub fn from_environment() -> Self {
         Self {
+            sync: std::env::var_os("LINN_SYNC_TIMINGS").is_some(),
             startup: std::env::var_os("LINN_STARTUP_TIMINGS").is_some(),
             pos: std::env::var_os("LINN_POS_TIMINGS").is_some(),
             trace: std::env::var_os("LINN_POS_TRACE").is_some(),

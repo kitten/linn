@@ -565,6 +565,7 @@ impl Replica {
     async fn publish(&self, force: bool) -> Result<()> {
         // Acquire the writer before opening the reconstruction handle, so all
         // original changes and every derived publication share one transaction.
+        let _span = crate::diagnostics::sync::start("local_finish");
         let tx = self.transaction(TransactionBehavior::Immediate).await?;
         if force {
             tx.execute_batch(
@@ -633,6 +634,7 @@ impl Replica {
                 let _publication = barrier.write().await;
                 barrier.clear_reader();
             }
+            let _publication = crate::diagnostics::sync::start("local_indexing");
             let _indexing = self
                 .read_barrier
                 .as_ref()

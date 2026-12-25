@@ -479,6 +479,8 @@ impl Node {
                 } else {
                     None
                 };
+                let _ack = matches!(envelope.command, Command::Pull { .. })
+                    .then(|| crate::diagnostics::sync::start("remote_pull_ack"));
                 let reply = session
                     .request(envelope, updates)
                     .await
@@ -1291,6 +1293,7 @@ impl discovery_job::Dialer for Network {
         assignment: Assignment,
         updates: mpsc::Sender<discovery_job::Observation>,
     ) -> discovery_job::Attempt<String> {
+        let _span = crate::diagnostics::sync::start("admission");
         let (observations, mut observed) = mpsc::channel(8);
         let route = self.paths.read().await.get(&assignment.source).cloned();
         let replaces_parent = self
@@ -1640,6 +1643,7 @@ async fn collect_initial(
 ) -> Result<InitialCollection> {
     use discovery_job::Dialer;
     let peer = network.node.peer()?;
+    let mut discovery_span = crate::diagnostics::sync::start("discovery");
     let (discovery, mut admissions) = discovery_job::start(scheduler, network, origin);
     tokio::pin!(discovery);
     let mut finished: Option<discovery_job::Discovery<String>> = None;
@@ -1727,6 +1731,7 @@ async fn collect_initial(
                 if retry {
                     retained_failures.extend(current.failures);
                     let (resumed, receiver) = discovery_job::start(current.scheduler, network, origin);
+                    discovery_span=crate::diagnostics::sync::start("discovery");
                     discovery.set(resumed);
                     admissions = receiver;
                     closed = false;
@@ -1735,6 +1740,7 @@ async fn collect_initial(
             _ = std::future::ready(()),
                 if finished.is_some() && closed && queue.is_empty() && active.is_empty() => break,
             mut result = &mut discovery, if finished.is_none() => {
+                drop(discovery_span.take());
                 wire::metrics::milestone(&network.node.job.run.id, "quiescent", origin.elapsed());
                 for (target, kind) in std::mem::take(&mut retained_failures) {
                     let fatal = !matches!(kind, Kind::Offline | Kind::Timeout | Kind::Cancelled)
@@ -1787,7 +1793,10 @@ pub(super) async fn synchronize_started(
     run: String,
     startup: Startup,
 ) -> Result<Report> {
-    Coordinator::prepare(peer, run, startup).await?.run().await
+    let prepare = crate::diagnostics::sync::start("coordinator_prepare");
+    let coordinator = Coordinator::prepare(peer, run, startup).await?;
+    drop(prepare);
+    coordinator.run().await
 }
 
 struct Coordinator {
@@ -1866,6 +1875,7 @@ impl Coordinator {
             &mut report,
         )
         .await?;
+        let _span = crate::diagnostics::sync::start("reconciliation");
         reconciliation::finish(&self.network, initial, report, self.origin, request).await
     }
 }

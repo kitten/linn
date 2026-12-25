@@ -49,6 +49,7 @@ impl Downloads {
                     };
                 }
             }
+            let _wait = crate::diagnostics::sync::start("duplicate_wait");
             released.changed().await.expect("sender held by downloads");
         }
     }
@@ -128,44 +129,53 @@ impl Reader {
         };
         let mut tasks = peer.readers.lock().await;
         while tasks.try_join_next().is_some() {}
-        let abort = tasks.spawn(async move {
-            while let Some(request) = task.expected.recv().await {
-                let recv = task.recv.as_mut().unwrap();
-                let response = match request {
-                    Expected::Item { body, entry } => {
-                        *task.active.lock().unwrap() = Some(body.clone());
-                        let result = wire::receive_body(recv, body, &entry, &progress, delta)
-                            .await
-                            .map(Received::Item);
-                        task.active.lock().unwrap().take();
-                        result
+        let abort = tasks.spawn(crate::diagnostics::sync::scope(
+            crate::diagnostics::sync::current(),
+            async move {
+                while let Some(request) = task.expected.recv().await {
+                    let recv = task.recv.as_mut().unwrap();
+                    let _span = crate::diagnostics::sync::start(match &request {
+                        Expected::Page => "inventory_receive",
+                        Expected::Item { .. } => "body_receive",
+                        Expected::Finish => "remote_finish_ack",
+                    });
+                    let response =
+                        match request {
+                            Expected::Item { body, entry } => {
+                                *task.active.lock().unwrap() = Some(body.clone());
+                                let result =
+                                    wire::receive_body(recv, body, &entry, &progress, delta)
+                                        .await
+                                        .map(Received::Item);
+                                task.active.lock().unwrap().take();
+                                result
+                            }
+                            Expected::Page => match wire::receive_progress(recv, &progress).await {
+                                Ok(Frame::InventoryPage(page)) => Ok(Received::Page(Some(page))),
+                                Ok(Frame::DeltaEntries { entries, done }) => {
+                                    Ok(Received::Page(Some(InventoryPage { entries, done })))
+                                }
+                                Ok(Frame::DeltaUnavailable) => Ok(Received::Page(None)),
+                                Ok(_) => Err(protocol("inventory page expected")),
+                                Err(error) => Err(Kind::of(&error)
+                                    .error(format!("mesh inventory response: {error}"))),
+                            },
+                            Expected::Finish => match wire::receive_progress(recv, &progress).await
+                            {
+                                Ok(Frame::Response(Response::Done)) => Ok(Received::Finish(true)),
+                                Ok(Frame::DeltaUnavailable) => Ok(Received::Finish(false)),
+                                Ok(_) => Err(protocol("replica completion expected")),
+                                Err(error) => Err(Kind::of(&error)
+                                    .error(format!("mesh finish response: {error}"))),
+                            },
+                        };
+                    let failed = response.is_err();
+                    if task.replies.as_ref().unwrap().send(response).await.is_err() || failed {
+                        break;
                     }
-                    Expected::Page => match wire::receive_progress(recv, &progress).await {
-                        Ok(Frame::InventoryPage(page)) => Ok(Received::Page(Some(page))),
-                        Ok(Frame::DeltaEntries { entries, done }) => {
-                            Ok(Received::Page(Some(InventoryPage { entries, done })))
-                        }
-                        Ok(Frame::DeltaUnavailable) => Ok(Received::Page(None)),
-                        Ok(_) => Err(protocol("inventory page expected")),
-                        Err(error) => {
-                            Err(Kind::of(&error).error(format!("mesh inventory response: {error}")))
-                        }
-                    },
-                    Expected::Finish => match wire::receive_progress(recv, &progress).await {
-                        Ok(Frame::Response(Response::Done)) => Ok(Received::Finish(true)),
-                        Ok(Frame::DeltaUnavailable) => Ok(Received::Finish(false)),
-                        Ok(_) => Err(protocol("replica completion expected")),
-                        Err(error) => {
-                            Err(Kind::of(&error).error(format!("mesh finish response: {error}")))
-                        }
-                    },
-                };
-                let failed = response.is_err();
-                if task.replies.as_ref().unwrap().send(response).await.is_err() || failed {
-                    break;
                 }
-            }
-        });
+            },
+        ));
         Self {
             requests,
             replies: responses,
@@ -417,6 +427,7 @@ impl Peer {
         entries: &mut Vec<InventoryEntry>,
         error: &mut Option<Error>,
     ) -> Result<u64> {
+        let _span = crate::diagnostics::sync::start("needs");
         let Value::Needs { prefix, epoch } = self
             .store
             .step(Step::Needs {

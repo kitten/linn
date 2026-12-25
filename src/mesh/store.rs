@@ -91,6 +91,7 @@ pub trait ControlStore {
 }
 
 pub(crate) struct Job {
+    pub timing: Option<crate::diagnostics::sync::Timings>,
     pub step: Step,
     pub reply: Reply,
     pub delivered: tokio::sync::oneshot::Receiver<()>,
@@ -252,6 +253,7 @@ impl Handle {
         };
         (
             Job {
+                timing: crate::diagnostics::sync::current(),
                 step,
                 reply: Reply {
                     sender: reply,

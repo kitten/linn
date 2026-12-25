@@ -2456,11 +2456,14 @@ impl Store {
         reuse_pos: bool,
         additions: Option<&sync::Additions>,
     ) -> Result<()> {
+        let stage = crate::diagnostics::sync::start("index_base");
         let mut prior = if additions.is_some() {
             self.replica_base().await?
         } else {
             None
         };
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_originals");
         let new = if let (Some(delta), Some(old)) = (additions, prior.as_mut()) {
             self.merge_originals(delta, old).await?;
             BTreeSet::new()
@@ -2472,6 +2475,8 @@ impl Store {
             self.make_publication_rows(additions);
             new
         };
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_blocks");
         self.block_count = self.rows.len();
         self.validity = Validity::project(&self.records.values().cloned().collect::<Vec<_>>());
         self.vectors.clear();
@@ -2490,6 +2495,8 @@ impl Store {
             let vectors = self.encoder()?.batch(&missing);
             self.vectors.extend(ids.iter().copied().zip(vectors));
         }
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_lexical_write");
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         let annotations = if reuse_pos && prior.is_none() {
@@ -2580,19 +2587,30 @@ impl Store {
         self.confidences.clear();
         self.form_cache = None;
         self.beam_cache = None;
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_statistics");
         self.statistics_timed(&mut StartupTiming::new(), prior.is_some())
             .await?;
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_navigation");
         self.navigation_timed(&mut StartupTiming::new(), additions);
         self.persist_structure(additions).await?;
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_fallback");
         let incremental = prior.is_some();
         if let Some(prior) = prior {
             self.extend_fallbacks(prior).await?;
         } else {
             self.prepare_fallback_artifacts().await?;
         }
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_pos");
         self.publish_pos_with(Some(annotations), additions.is_some(), incremental)
             .await?;
+        drop(stage);
+        let stage = crate::diagnostics::sync::start("index_catalog");
         self.publish_catalog(additions).await?;
+        drop(stage);
         self.complete_publication().await
     }
     async fn statistics(&mut self) -> Result<()> {

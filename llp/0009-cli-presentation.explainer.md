@@ -157,6 +157,10 @@ replica publication. This store-wide activity can serve several active runs.
 Keep the transfer counts and underlying job phase intact. Sampling a changed
 indexing flag does not advance network progress or reset an idle deadline.
 
+With `LINN_SYNC_TIMINGS=1`, print one aggregate timing line to stderr after
+sync or pairing with first sync, including on failure. Preserve ordinary
+output and machine-readable stdout.
+
 For human presentation with known native width, own at most one physical row.
 Generated phase/count messages use ASCII with a one-column Braille spinner; peer
 names can contain Unicode. Fit within width minus one display column using

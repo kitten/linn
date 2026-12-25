@@ -699,6 +699,14 @@ contracts in this guide remain required.
 controls without inheriting a previous client's flags or changing algorithms.
 Storage numerical-array, candidate-vector and block-matrix timings use this same
 transport rather than the detached process's null stderr.
+The caller can request a single aggregate sync timing diagnostic with
+`LINN_SYNC_TIMINGS=1`. Scope counters to that invocation, including its
+stream readers and queued store operations. Report wall time and per-stage
+call counts and cumulative milliseconds. Concurrent intervals and nested
+stages overlap. Remote Finish includes the source publication acknowledgement.
+A routed pull includes the transfer and its durable acknowledgement, so
+neither measure isolates CPU on another device. Send only fixed stage names,
+counts and durations through the request's diagnostic channel.
 Mesh workers use explicit enrolled service/identity state, never a previous
 CLI caller's environment. The application API carries no subprocess environment
 snapshot or SSH stderr stream. Ordinary reads and writes transmit no subprocess

@@ -1048,3 +1048,29 @@ fn newer_or_unknown_owners_are_not_replaced_even_with_stale_metadata() {
         assert!(!f.db.exists());
     }
 }
+
+#[test]
+fn sync_timings_are_request_scoped_and_leave_json_intact() {
+    let fixture = Fixture::new();
+    for enabled in [true, false] {
+        let mut command = fixture.command();
+        if enabled {
+            command.env("LINN_SYNC_TIMINGS", "1");
+        } else {
+            command.env_remove("LINN_SYNC_TIMINGS");
+        }
+        let output = command.args(["sync", "--json"]).output().unwrap();
+        assert!(output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["complete"], true);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if enabled {
+            let line = stderr.trim().strip_prefix("linn sync timing: ").unwrap();
+            let timing: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert!(timing["elapsed_ms"].is_number());
+            assert!(timing["stages"].is_object());
+        } else {
+            assert!(stderr.is_empty(), "{stderr}");
+        }
+    }
+}
