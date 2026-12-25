@@ -925,8 +925,8 @@ Retain the full ordered matrix dimensions and selected row positions, padding
 unused rows with zeros and discarding their scores. Reuse the full matrix when
 already resident. This preserves the numerical kernel and selected float32 scores;
 it does not change the candidate predicate or nearest-row comparison. The narrow
-native `vectors_order` index supports counts and ordered positions without reading
-all embedding blobs. Contiguous ids use subtraction; after deletion, SQL window
+native `vectors_order` index supplies the physical count directly. Probe both
+ends of the canonical mapping for surviving vectors without counting the join. Contiguous ids use subtraction; after deletion, SQL window
 positions retain the order of surviving rows. Do not retain a parallel whole-store
 id map or publish a partially filled matrix as the complete cached matrix.
 Allocation and arithmetic still scale with the full matrix shape; only payload

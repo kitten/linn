@@ -27,6 +27,13 @@ use std::{
     time::Instant,
 };
 
+// Count the narrow physical index once. Probe only the two canonical ends
+// for surviving vectors, including after local erasure.
+const VECTOR_BOUNDS: &str = "SELECT
+    (SELECT count(*) FROM vectors INDEXED BY vectors_order),
+    (SELECT o.id FROM block_order o CROSS JOIN vectors v ON v.id=o.physical ORDER BY o.id LIMIT 1),
+    (SELECT o.id FROM block_order o CROSS JOIN vectors v ON v.id=o.physical ORDER BY o.id DESC LIMIT 1)";
+
 struct StartupTiming {
     enabled: bool,
     last: Instant,
@@ -808,13 +815,7 @@ impl Store {
                 .collect());
         }
         let started = Instant::now();
-        let mut bounds = self
-            .db
-            .query(
-                "SELECT (SELECT count(*) FROM ordered_vectors),(SELECT id FROM ordered_vectors ORDER BY id LIMIT 1),(SELECT id FROM ordered_vectors ORDER BY id DESC LIMIT 1)",
-                (),
-            )
-            .await?;
+        let mut bounds = self.db.query(VECTOR_BOUNDS, ()).await?;
         let bounds = bounds.next().await?.unwrap();
         let count = bounds.get::<i64>(0)? as usize;
         if count == 0 || ids.is_empty() {
@@ -3705,6 +3706,34 @@ fn normalize_path(path: &Path) -> String {
 #[cfg(test)]
 mod lookup_tests {
     use super::*;
+    #[tokio::test]
+    async fn vector_bounds_use_native_count_and_canonical_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("bounds.db")).await.unwrap();
+        let mut rows = store
+            .db
+            .query(&format!("EXPLAIN {VECTOR_BOUNDS}"), ())
+            .await
+            .unwrap();
+        let mut ops = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            ops.push(row.get::<String>(1).unwrap());
+        }
+        assert!(ops.iter().any(|op| op == "Count"));
+        assert!(!ops.iter().any(|op| op == "AggStep" || op == "Sort"));
+        drop(rows);
+        store
+            .db
+            .execute_batch(
+                "INSERT INTO block_order VALUES(1,20),(3,30),(4,10),(8,40);
+            INSERT INTO vectors VALUES(10,'a',zeroblob(2048)),(30,'b',zeroblob(2048));",
+            )
+            .await
+            .unwrap();
+        let mut rows = store.db.query(VECTOR_BOUNDS, ()).await.unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!([0, 1, 2].map(|i| row.get::<i64>(i).unwrap()), [2, 3, 4]);
+    }
     #[tokio::test]
     async fn opening_an_existing_store_preserves_its_page_size() {
         let dir = tempfile::tempdir().unwrap();
