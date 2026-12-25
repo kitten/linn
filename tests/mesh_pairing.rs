@@ -817,6 +817,31 @@ fn help_discovers_sync_administration_without_creating_a_store() {
 }
 
 #[test]
+fn root_help_leaves_cold_legacy_store_untouched() {
+    let fixture = Fixture::new();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let db = libsql::Builder::new_local(&fixture.store)
+            .build()
+            .await
+            .unwrap();
+        db.connect()
+            .unwrap()
+            .execute_batch("PRAGMA user_version=12")
+            .await
+            .unwrap();
+    });
+    let before = std::fs::read(&fixture.store).unwrap();
+    for arg in ["--help", "-h", "help"] {
+        let output = fixture.run(&[arg], None);
+        assert!(output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("sync:pair"));
+        assert_eq!(std::fs::read(&fixture.store).unwrap(), before);
+    }
+    let status = fixture.ok(&["daemon:status", "--json"], None);
+    assert_eq!(status["running"], false, "{status}");
+}
+
+#[test]
 fn enrolled_help_hides_pair_and_copied_store_hint_is_contextual() {
     let fixture = Fixture::new();
     tokio::runtime::Runtime::new().unwrap().block_on(async {

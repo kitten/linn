@@ -300,6 +300,35 @@ async fn session(location: &Location, mesh_startup: bool) -> Result<Stream> {
     }
     connect(location, false).await
 }
+/// Help must never launch or replace a daemon just to discover commands.
+pub(crate) async fn help_enrollment(path: &Path) -> Result<bool> {
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let location = Location::new(path)?;
+    let mut stream = connect(&location, false).await?;
+    let reply = exchange_with_progress(
+        &mut stream,
+        Invocation {
+            operation: Operation::Mesh(crate::mesh::pairing::Command::Status),
+            caller: Caller {
+                scope: None,
+                writer: None,
+                diagnostics: Default::default(),
+            },
+        },
+        None,
+        |_| {},
+    )
+    .await?;
+    match reply.value {
+        crate::application::Value::Mesh(crate::mesh::pairing::Output::Status(status)) => {
+            Ok(status.head.is_some())
+        }
+        _ => Err(Error::Invalid("unexpected enrollment response".into())),
+    }
+}
+
 pub async fn execute(
     path: &Path,
     operation: Operation,

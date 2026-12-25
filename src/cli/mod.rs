@@ -286,12 +286,11 @@ async fn parse_args() -> Result<Args> {
                     let enrolled = if let Ok(path) = paths::store_path(args.store) {
                         match tokio::time::timeout(
                             std::time::Duration::from_secs(2),
-                            enrollment(&path),
+                            crate::runtime::help_enrollment(&path),
                         )
                         .await
                         {
-                            Ok(Ok(None)) => Some(false),
-                            Ok(Ok(Some(status))) => Some(status.head.is_some()),
+                            Ok(Ok(enrolled)) => Some(enrolled),
                             _ => None,
                         }
                     } else {

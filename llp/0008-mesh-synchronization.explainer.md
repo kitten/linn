@@ -1995,7 +1995,8 @@ creates no OS boot service and does not wake sleeping hardware.
 CLI presentation keeps colon-separated command names. Top-level help hides
 `sync:*` administration commands, except `sync:pair` when the selected store
 has no registered mesh. `sync -h` documents all of them; individual command
-help remains available. Determine enrollment through the daemon, never by
+help remains available. Determine enrollment for help only through an already running daemon.
+Never start or replace a daemon, migrate a store, or determine enrollment by
 opening SQL in the CLI. Missing stores need no daemon lookup. Bound help's
 lookup to two seconds; if enrollment cannot be determined, omit `sync:pair`
 from top-level help while retaining it in `sync -h`.
