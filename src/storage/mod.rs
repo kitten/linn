@@ -3470,7 +3470,14 @@ impl Store {
         }
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
-        let reuse_pos = self.pos_base_certified().await?;
+        let mut rows = tx
+            .query(
+                "SELECT 1 FROM projections WHERE key='forget-pos-v1' AND value=?",
+                [self.pair_lookup_identity()?],
+            )
+            .await?;
+        let reuse_pos = rows.next().await?.is_some();
+        drop(rows);
         publication::erase_record(&tx, rid).await?;
         tx.execute("INSERT OR REPLACE INTO sync_state VALUES('pending',1)", ())
             .await?;

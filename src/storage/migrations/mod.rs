@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0021-retained-postings.sql"),
     include_str!("0022-publication-guards.sql"),
     include_str!("0023-defensive-fts.sql"),
+    include_str!("0024-forget-pos.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -103,6 +104,19 @@ async fn apply_steps(db: &Connection, steps: &[&str]) -> Result<()> {
         let current = version(&tx).await?;
         supported(current, steps.len())?;
         for (index, sql) in steps.iter().enumerate().skip(current) {
+            // Version 22 deliberately discards the combined replica marker.
+            // Capture its POS proof before that step, only when the same
+            // transaction also installs version 24's invalidation triggers.
+            if index + 1 == 22 && steps.len() >= 24 {
+                tx.execute(
+                    "INSERT OR REPLACE INTO projections
+                    SELECT 'forget-pos-v1',b.value FROM projections b JOIN projections p
+                    ON p.key='pos-pair-lookup-v1' AND p.value=b.value
+                    WHERE b.key='replica-base-v1'",
+                    (),
+                )
+                .await?;
+            }
             tx.execute_batch(sql).await?;
             tx.execute_batch(&format!("PRAGMA user_version={}", index + 1))
                 .await?;
@@ -146,6 +160,56 @@ mod tests {
             row.get::<i64>(1).unwrap() as usize,
             item.envelope.as_ref().map_or(0, String::len)
         );
+    }
+
+    #[tokio::test]
+    async fn upgrade_preserves_only_intact_pos_evidence_for_forget() {
+        use crate::storage::Store;
+        for damaged in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("forget.db");
+            let database = libsql::Builder::new_local(&path).build().await.unwrap();
+            let db = database.connect().unwrap();
+            apply_steps(&db, &MIGRATIONS[..21]).await.unwrap();
+            // Upgrade a synthetic version 21 publication with matching markers.
+            db.execute_batch("INSERT INTO projections VALUES('replica-base-v1',x'01'),('pos-pair-lookup-v1',x'01');").await.unwrap();
+            if damaged {
+                db.execute_batch("INSERT INTO pos_relations VALUES(1,'old','hash','old',x'01',x'5b5d'); DELETE FROM pos_relations;").await.unwrap();
+            }
+            apply(&db).await.unwrap();
+            let mut rows=db.query("SELECT EXISTS(SELECT 1 FROM projections WHERE key='forget-pos-v1' AND value=x'01'),EXISTS(SELECT 1 FROM projections WHERE key='replica-base-v1')",()).await.unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), i64::from(!damaged));
+            assert_eq!(row.get::<i64>(1).unwrap(), 0);
+            drop(row);
+            drop(rows);
+            let records = ["keep", "drop"].map(|id| {
+                serde_json::from_value(
+                    serde_json::json!({"id":id,"body":"Fresh garden herbs and tomato soup."}),
+                )
+                .unwrap()
+            });
+            let mut store = Store::build(&path, records.into()).await.unwrap();
+            store
+                .db
+                .execute("DELETE FROM projections WHERE key='replica-base-v1'", ())
+                .await
+                .unwrap();
+            if damaged {
+                store
+                    .db
+                    .execute(
+                        "UPDATE pos_relations SET data=x'5b5d' WHERE record='keep'",
+                        (),
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                store.db.execute_batch("CREATE TEMP TRIGGER guard_pos BEFORE INSERT ON pos_relations WHEN new.record='keep' BEGIN SELECT RAISE(ABORT,'retagged'); END;").await.unwrap();
+            }
+            store.forget("drop").await.unwrap();
+            store.integrity().await.unwrap();
+        }
     }
 
     #[tokio::test]

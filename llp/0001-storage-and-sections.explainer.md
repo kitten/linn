@@ -591,6 +591,11 @@ defensive SQLite connections reject schemas containing them. Before retaining
 a lexical publication, check exact row coverage and stem source text against
 sections once under the writer lock. Missing or changed rows require full
 reconstruction. Ordinary startup performs no additional scan.
+Version 24 separates local forget's annotation reuse marker from replica
+coverage. When crossing version 22 in the same migration transaction, retain
+only matching replica and POS identities for local forget. Every annotation
+mutation invalidates that marker. A rebuilt pair lookup alone cannot authorize
+reuse. If an older store lacks the original evidence, recompute once.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 

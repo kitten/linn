@@ -244,7 +244,7 @@ impl Store {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         tx.execute(
-            "INSERT OR REPLACE INTO projections VALUES('replica-base-v1',?)",
+            "INSERT OR REPLACE INTO projections VALUES('replica-base-v1',?1),('forget-pos-v1',?1)",
             [self.pair_lookup_identity()?],
         )
         .await?;
