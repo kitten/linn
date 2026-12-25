@@ -257,7 +257,10 @@ impl Store {
             return Err(Error::Invalid(if row.get::<i64>(0)? != 0 {
                 "record is forgotten".into()
             } else {
-                format!("record {id} already accepted by sync")
+                format!(
+                    "record {} already accepted by sync",
+                    crate::error::display_record_id(id.to_owned())?
+                )
             }));
         }
         Ok(())

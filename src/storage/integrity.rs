@@ -37,7 +37,10 @@ impl Store {
                 || record.id != id
                 || record.body.as_bytes() != body
             {
-                return Err(Error::Invalid(format!("original record integrity: {id}")));
+                return Err(Error::Invalid(format!(
+                    "original record integrity: {}",
+                    crate::error::display_record_id(id)?
+                )));
             }
             expected.extend([&record]);
             audit.record(&record, &row, navigation.ids.len()).await?;

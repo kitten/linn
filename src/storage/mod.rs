@@ -2404,7 +2404,10 @@ impl Store {
         self.ensure_usable()?;
         record::validate_id(&r.id)?;
         if self.records.contains_key(&r.id) || self.contains_record(&r.id).await? {
-            return Err(Error::Invalid(format!("record {} already exists", r.id)));
+            return Err(Error::Invalid(format!(
+                "record {} already exists",
+                crate::error::display_record_id(r.id)?
+            )));
         }
         let mut t = self
             .db
@@ -3551,8 +3554,8 @@ impl Store {
                 "ambiguous hash: {}",
                 candidates
                     .iter()
-                    .map(|r| r.id.as_str())
-                    .collect::<Vec<_>>()
+                    .map(|r| crate::error::display_record_id(r.id.clone()))
+                    .collect::<Result<Vec<_>>>()?
                     .join(", ")
             )));
         }

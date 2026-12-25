@@ -1711,6 +1711,43 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn control_ids_in_storage_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("errors.db");
+        let r = Replica::open(&path).await.unwrap();
+        let id = "id\x1b[31m\u{7f}\u{9b}end";
+        let raw = item(id);
+        let record = raw.validate(None).unwrap().unwrap();
+        let check = |error: Error| {
+            let text = error.to_string();
+            assert!(!text.chars().any(char::is_control), "{text:?}");
+            assert!(
+                text.contains(r#""id\u001b[31m\u007f\u009bend""#),
+                "{text:?}"
+            );
+        };
+        r.apply(&raw, None).await.unwrap();
+        let mut store = Store::open(&path).await.unwrap();
+        check(store.add(record.clone()).await.unwrap_err());
+        r.finish().await.unwrap();
+        let mut store = Store::open(&path).await.unwrap();
+        check(store.add(record.clone()).await.unwrap_err());
+        let other = item_with_body("other", "Other bytes.")
+            .validate(None)
+            .unwrap()
+            .unwrap();
+        check(
+            store
+                .resolve_candidates("a", None, vec![&record, &other])
+                .unwrap_err(),
+        );
+        r.db.execute("UPDATE records SET body_hash='bad'", ())
+            .await
+            .unwrap();
+        check(store.integrity().await.unwrap_err());
+    }
+
+    #[tokio::test]
     async fn cold_rebuild_recovers_unreadable_fts_structure_records() {
         for table in ["fts", "stem"] {
             let dir = tempfile::tempdir().unwrap();
