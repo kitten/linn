@@ -983,6 +983,9 @@ incompatible markers and explicit rebuild take the full construction path.
 Full reconstruction clears physical mappings and orphaned rows explicitly.
 Regenerate headers from original envelopes even when their marker survives.
 Check header coverage, owner, byte length and body hash against originals.
+Explicit integrity diagnostics also verify navigation counts, reference targets,
+catalog expiry sums, POS pair membership, packed layouts and section mean keys.
+These checks run only on request and do not certify the numerical values of embeddings.
 Check mapping coverage, relative canonical order and first surface occurrences
 during `index:check`, permitting gaps left by local erasure.
 Preserve first-occurrence surface order, lifecycle eligibility (including

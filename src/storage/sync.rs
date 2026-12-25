@@ -1037,6 +1037,43 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn integrity_detects_missing_derived_rows_before_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("derived.db");
+        let records = [serde_json::json!({"id":"a","body":"# Food\nBanana cake recipe and HoneyCake88. [source](b) More text on this topic.","source_path":"notes/test.md"}),
+            serde_json::json!({"id":"b","body":"# Gardening\nSunlight helps the flowering garden grow. Enjoy the first day of spring."})]
+            .into_iter().map(|r|serde_json::from_value(r).unwrap()).collect();
+        drop(Store::build(&path, records).await.unwrap());
+        let replica = Replica::open(&path).await.unwrap();
+        for table in [
+            "nav_links",
+            "record_basenames",
+            "nav_section_words",
+            "pos_pair_lookup",
+            "pos_relations",
+            "record_index_totals",
+            "record_expiry_totals",
+            "section_means",
+            "fallback_order",
+        ] {
+            let store = Store::open(&path).await.unwrap();
+            assert!(
+                replica
+                    .db
+                    .execute(&format!("DELETE FROM {table}"), ())
+                    .await
+                    .unwrap()
+                    > 0,
+                "{table}"
+            );
+            assert!(store.integrity().await.is_err(), "{table}");
+            drop(store);
+            replica.rebuild().await.unwrap();
+            Store::open(&path).await.unwrap().integrity().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn import_repairs_missing_retained_tree_members() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("postings.db");

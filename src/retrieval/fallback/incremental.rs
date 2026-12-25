@@ -1,4 +1,4 @@
-//! Writer-only extension of certified numerical projections.
+//! Validation and writer-side extension of numerical projections.
 //! @ref LLP 0001#query-independent-numerical-projections
 use super::*;
 use crate::storage::packed::{Layout, Row};
@@ -212,6 +212,67 @@ impl Store {
         self.publish_changed_fallback_reads(&blocks, &changes, &proposals)
             .await?;
         self.sentence_cache = None;
+        Ok(())
+    }
+}
+
+impl Store {
+    pub(crate) async fn check_fallback_coverage(&self) -> Result<()> {
+        let invalid = || crate::error::Error::Invalid("fallback index coverage mismatch".into());
+        // A local forget may leave gaps. Validate references against surviving
+        // canonical keys without requiring the dense replica certificate.
+        let mut rows = self.db.query("SELECT id FROM block_order", ()).await?;
+        let mut ids = HashSet::new();
+        while let Some(row) = rows.next().await? {
+            ids.insert(row.get::<i64>(0)? as usize);
+        }
+        drop(rows);
+        let old = self
+            .previous_fallbacks(ids.iter().max().copied().unwrap_or_default())
+            .await?
+            .ok_or_else(invalid)?;
+        if old
+            .forms
+            .iter()
+            .flat_map(|f| &f.rows)
+            .chain(&old.sentences.blocks)
+            .any(|id| !ids.contains(id))
+        {
+            return Err(invalid());
+        }
+        let mut rows = self
+            .db
+            .query("SELECT term,ordinal FROM beam_terms ORDER BY ordinal", ())
+            .await?;
+        for (ordinal, term) in old.beam.iter().enumerate() {
+            let row = rows.next().await?.ok_or_else(invalid)?;
+            if row.get::<String>(0)? != *term || row.get::<i64>(1)? != ordinal as i64 {
+                return Err(invalid());
+            }
+        }
+        if rows.next().await?.is_some() {
+            return Err(invalid());
+        }
+        drop(rows);
+        let mut rows = self
+            .db
+            .query(
+                "SELECT block,ordinal,length(emb) FROM ordered_means ORDER BY ordinal",
+                (),
+            )
+            .await?;
+        for (ordinal, (block, _)) in mean_inputs(&old.forms).into_iter().enumerate() {
+            let row = rows.next().await?.ok_or_else(invalid)?;
+            if row.get::<i64>(0)? != block as i64
+                || row.get::<i64>(1)? != ordinal as i64
+                || row.get::<i64>(2)? != 2048
+            {
+                return Err(invalid());
+            }
+        }
+        if rows.next().await?.is_some() {
+            return Err(invalid());
+        }
         Ok(())
     }
 }
