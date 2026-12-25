@@ -1,4 +1,26 @@
 //! @ref LLP 0004#runtime
+// Human and JSON responses may be piped to a consumer that exits early.
+// Keep the command's own status and diagnostics. Export uses fallible raw I/O.
+fn stdout_result(write: io::Result<()>) -> io::Result<()> {
+    match write {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
+macro_rules! outln {
+    ($($args:tt)*) => {{
+        use std::io::Write as _;
+        crate::cli::stdout_result(writeln!(std::io::stdout().lock(), $($args)*))?
+    }};
+}
+macro_rules! out {
+    ($($args:tt)*) => {{
+        use std::io::Write as _;
+        crate::cli::stdout_result(write!(std::io::stdout().lock(), $($args)*))?
+    }};
+}
+
 mod bundle;
 mod listing;
 mod mesh;
@@ -310,8 +332,8 @@ async fn parse_args() -> Result<Args> {
                     } else {
                         clap::ColorChoice::Never
                     });
-                    command.print_help()?;
-                    println!();
+                    stdout_result(command.print_help())?;
+                    outln!();
                     std::process::exit(error.exit_code());
                 }
             }
@@ -329,7 +351,7 @@ async fn parse_args() -> Result<Args> {
             if error.use_stderr() {
                 eprint!("{text}");
             } else {
-                print!("{text}");
+                out!("{text}");
             }
             std::process::exit(error.exit_code())
         }
@@ -346,7 +368,7 @@ pub async fn run() -> Result<i32> {
         let state =
             crate::runtime::control(&path, matches!(args.command, Command::DaemonStop)).await?;
         if args.json {
-            println!("{}", serde_json::to_value(&state)?);
+            outln!("{}", serde_json::to_value(&state)?);
         } else {
             if style.0 {
                 let text = if state.running {
@@ -354,7 +376,7 @@ pub async fn run() -> Result<i32> {
                 } else {
                     "Background process stopped"
                 };
-                println!(
+                outln!(
                     "{}{}",
                     if state.running {
                         style.success(text)
@@ -367,26 +389,26 @@ pub async fn run() -> Result<i32> {
                         .map(|pid| format!(" (PID {pid})"))
                         .unwrap_or_default()
                 );
-                println!(
+                outln!(
                     "{} {}",
                     style.title("Store:"),
                     style.quiet(&path.display().to_string())
                 );
                 if let Some(runtime) = &state.runtime {
-                    println!("{} {}", style.title("Version:"), runtime.release);
+                    outln!("{} {}", style.title("Version:"), runtime.release);
                 }
                 return Ok(0);
             }
-            println!("{} {}", style.title("Store:"), path.display());
+            outln!("{} {}", style.title("Store:"), path.display());
             if let Some(runtime) = &state.runtime {
-                println!("{} {}", style.title("Linn release:"), runtime.release);
+                outln!("{} {}", style.title("Linn release:"), runtime.release);
             }
             match state.pid.filter(|_| state.running) {
-                Some(pid) => println!(
+                Some(pid) => outln!(
                     "{} running (PID {pid}).",
                     style.title("Background process:")
                 ),
-                None => println!(
+                None => outln!(
                     "{} {}.",
                     style.title("Background process:"),
                     if state.running { "running" } else { "stopped" }
@@ -579,7 +601,7 @@ pub async fn run() -> Result<i32> {
         )
         && let Some(context) = mesh_context
     {
-        println!("{context}");
+        outln!("{context}");
     }
     reply.warnings.append(&mut hygiene_warnings);
     for warning in reply.warnings {
@@ -621,30 +643,30 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
         Value::Search(page) => {
             let Some(call) = &page.call else {
                 if json_output {
-                    println!(
+                    outln!(
                         "{}",
                         json!({"status":"nothing_qualified","cards":[],"more":false})
                     );
                 } else {
-                    println!("{}", style.quiet("No more results for this search."));
+                    outln!("{}", style.quiet("No more results for this search."));
                 }
                 return Ok(1);
             };
             if json_output {
                 let cards:Vec<_>=call.cards.iter().enumerate().map(|(i,c)|{let r=&page.records[&c.record];json!({"n":i+1,"record":c.record,"label":r.label,"heading":c.heading,"excerpt":c.text,"fetch":c.fetch,"labels":c.labels})}).collect();
-                println!(
+                outln!(
                     "{}",
                     json!({"cursor":page.cursor,"call":page.number,"status":if cards.is_empty(){"nothing_qualified"}else{"results"},"cards":cards,"related":pointer_json(&call.related),"hints":pointer_json(&call.hints),"more":page.more})
                 );
             } else {
-                print_call(&page, call);
+                print_call(&page, call)?;
                 if let Some(token) = page.cursor {
-                    println!(
+                    outln!(
                         "{}",
                         style.quiet(&format!("more: linn search:more {token}"))
                     );
                 } else {
-                    println!("{}", style.quiet("No more results for this search."));
+                    outln!("{}", style.quiet("No more results for this search."));
                 }
             }
             return Ok(if call.cards.is_empty() { 1 } else { 0 });
@@ -655,11 +677,11 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                 if s.reason.is_some() {
                     value["status"] = json!("not_current");
                 }
-                println!("{value}");
+                outln!("{value}");
             } else if let Some(reason) = &s.reason {
-                println!("Not current: {reason}.");
+                outln!("Not current: {reason}.");
             } else {
-                println!(
+                outln!(
                     "{}{}",
                     style.title(&s.label),
                     if s.heading.is_empty() {
@@ -668,12 +690,12 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                         format!(" — {}", s.heading)
                     }
                 );
-                print!("{}", s.text);
+                out!("{}", s.text);
                 if !s.text.is_empty() && !s.text.ends_with('\n') {
-                    println!();
+                    outln!();
                 }
                 if s.truncated {
-                    println!(
+                    outln!(
                         "{}",
                         style.quiet(&format!(
                             "… ({} more characters; --all to print the rest)",
@@ -686,26 +708,26 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
         }
         Value::OutlineNotCurrent => {
             if json_output {
-                println!("{}", json!({"status":"not_current","entries":[]}));
+                outln!("{}", json!({"status":"not_current","entries":[]}));
             } else {
-                println!("Outline unavailable: the record is not current.");
+                outln!("Outline unavailable: the record is not current.");
             }
             return Ok(1);
         }
         Value::Outline(cards) => {
             if json_output {
-                println!("{}", json!({"cards":cards}));
+                outln!("{}", json!({"cards":cards}));
             } else {
                 for (i, c) in cards.iter().enumerate() {
                     if i > 0 {
-                        style.gap();
+                        style.gap()?;
                     }
                     let heading = if c.heading.is_empty() {
                         "(document start)"
                     } else {
                         &c.heading
                     };
-                    println!(
+                    outln!(
                         "{} {}\n    {}\n    {}",
                         style.accent(&format!("[o{}]", i + 1)),
                         style.title(heading),
@@ -719,7 +741,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
         Value::List { records, next } => {
             let empty = records.is_empty();
             if json_output {
-                println!("{}", json!({"records":records,"next":next}));
+                outln!("{}", json!({"records":records,"next":next}));
             } else {
                 let local_writer = paths::writer_email();
                 for (i, r) in records.into_iter().enumerate() {
@@ -741,9 +763,9 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                     let label = r.label.replace(['\n', '\r', '\t'], " ");
                     if style.0 {
                         if i > 0 {
-                            style.gap();
+                            style.gap()?;
                         }
-                        println!(
+                        outln!(
                             "{}\n  {} · Created: {} · Expires: {}{}\n  {}",
                             style.title(&label),
                             if r.kind == "doc" { "Document" } else { "Note" },
@@ -753,14 +775,14 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                             style.quiet(&format!("Record ({id})"))
                         );
                     } else {
-                        println!("{metadata}\n  {label}");
+                        outln!("{metadata}\n  {label}");
                     }
                 }
                 if empty {
-                    println!("No matching records.");
+                    outln!("No matching records.");
                 }
                 if let Some(next) = next {
-                    println!(
+                    outln!(
                         "{}",
                         style.quiet(&format!("Next: linn list --cursor {next}"))
                     );
@@ -768,60 +790,60 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
             }
             return Ok(if empty { 1 } else { 0 });
         }
-        Value::Added(id) if json_output => println!("{}", json!({"record":id})),
+        Value::Added(id) if json_output => outln!("{}", json!({"record":id})),
         Value::Added(id) => {
             let id = display_record_id(id)?;
             if closing && style.0 {
-                println!(
+                outln!(
                     "{} {}",
                     style.success("Closed."),
                     style.quiet(&format!("Close record ({id})"))
                 );
             } else if style.0 {
-                println!(
+                outln!(
                     "{} {}",
                     style.success("Saved"),
                     style.quiet(&format!("({id})"))
                 );
             } else {
-                println!("{id}");
+                outln!("{id}");
             }
         }
-        Value::Forgotten(id) if json_output => println!("{}", json!({"forgotten":id})),
+        Value::Forgotten(id) if json_output => outln!("{}", json!({"forgotten":id})),
         Value::Forgotten(id) => {
             let id = display_record_id(id)?;
             if style.0 {
-                println!(
+                outln!(
                     "{} {}",
                     style.success("Forgotten"),
                     style.quiet(&format!("({id})"))
                 );
             } else {
-                println!("{} {id}", style.success("Forgotten:"));
+                outln!("{} {id}", style.success("Forgotten:"));
             }
         }
         Value::Checked => {
             if json_output {
-                println!("{}", json!({"integrity":"ok"}));
+                outln!("{}", json!({"integrity":"ok"}));
             } else if style.0 {
-                println!("{}", style.success("Integrity check passed."));
+                outln!("{}", style.success("Integrity check passed."));
             } else {
-                println!("{} ok", style.success("Index integrity:"));
+                outln!("{} ok", style.success("Index integrity:"));
             }
         }
         Value::Rebuilt => {
             if json_output {
-                println!("{}", json!({"rebuilt":true}));
+                outln!("{}", json!({"rebuilt":true}));
             } else {
-                println!("{}", style.success("Index rebuilt."));
+                outln!("{}", style.success("Index rebuilt."));
             }
         }
         Value::Exported => {}
         Value::Imported(c) => {
             if json_output {
-                println!("{}", serde_json::to_string(&c)?);
+                outln!("{}", serde_json::to_string(&c)?);
             } else if style.0 {
-                println!(
+                outln!(
                     "{}\n{} {} applied, {} already present.",
                     style.success("Import complete"),
                     c.changed,
@@ -829,7 +851,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                     c.unchanged
                 );
             } else {
-                println!(
+                outln!(
                     "{} {} record/deletion changes applied; {} items already present.",
                     style.success("Import complete:"),
                     c.changed,
@@ -838,9 +860,9 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
             }
             if !json_output {
                 if !c.authors.is_empty() {
-                    println!("{}", style.title("Authors:"));
+                    outln!("{}", style.title("Authors:"));
                     for author in &c.authors {
-                        println!(
+                        outln!(
                             "  {} {} · {}",
                             author.records,
                             if author.records == 1 {
@@ -857,7 +879,7 @@ fn render(value: crate::application::Value, json_output: bool, closing: bool) ->
                     }
                 }
                 if c.deletion_markers != 0 {
-                    println!(
+                    outln!(
                         "Deletion markers: {} (no author attribution)",
                         c.deletion_markers
                     );
@@ -889,11 +911,11 @@ fn list_author_suffix(writer: Option<&str>, local: Option<&str>) -> String {
     )
 }
 
-fn print_call(store: &crate::application::SearchPage, call: &Call) {
+fn print_call(store: &crate::application::SearchPage, call: &Call) -> Result<()> {
     let style = presentation::current().out;
     if call.cards.is_empty() {
         let guidance = crate::retrieval::lexical::TEXT_REQUIRED_MESSAGE;
-        println!(
+        outln!(
             "{}",
             if call.text.starts_with(guidance) {
                 guidance
@@ -904,7 +926,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) {
     }
     for (i, c) in call.cards.iter().enumerate() {
         if i > 0 {
-            style.gap();
+            style.gap()?;
         }
         let r = &store.records[&c.record];
         let title = format!(
@@ -917,7 +939,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) {
                 format!(" — {}", c.heading)
             }
         );
-        println!(
+        outln!(
             "{} {}\n    {}\n    {}",
             style.accent(&format!("[{}]", i + 1)),
             style.title(&title),
@@ -933,8 +955,8 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) {
         ("Near misses (not results):", "h", &call.hints),
     ] {
         if !list.is_empty() {
-            style.gap();
-            println!(
+            style.gap()?;
+            outln!(
                 "{}",
                 if prefix == "h" {
                     style.warning(title)
@@ -944,7 +966,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) {
             );
             for (i, p) in list.iter().enumerate() {
                 if i > 0 {
-                    style.gap();
+                    style.gap()?;
                 }
                 let r = &store.records[&p.record];
                 let title = format!(
@@ -971,7 +993,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) {
                 } else {
                     String::new()
                 };
-                println!(
+                outln!(
                     "{}\n    {}{}\n    {}",
                     style.title(&title),
                     matches,
@@ -984,6 +1006,7 @@ fn print_call(store: &crate::application::SearchPage, call: &Call) {
             }
         }
     }
+    Ok(())
 }
 
 fn pointer_json(pointers: &[crate::storage::Pointer]) -> Vec<serde_json::Value> {

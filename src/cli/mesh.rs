@@ -617,7 +617,7 @@ fn summary(report: &crate::mesh::jobs::Report) -> String {
     }
     text
 }
-fn render_report(report: &crate::mesh::jobs::Report) {
+fn render_report(report: &crate::mesh::jobs::Report) -> Result<()> {
     let style = super::presentation::current().out;
     let text = if style.0 {
         human_summary(report)
@@ -632,7 +632,7 @@ fn render_report(report: &crate::mesh::jobs::Report) {
     } else {
         "Sync incomplete"
     };
-    println!(
+    outln!(
         "{}{}",
         if complete {
             style.success(label)
@@ -726,6 +726,7 @@ fn render_report(report: &crate::mesh::jobs::Report) {
             }
         );
     }
+    Ok(())
 }
 
 fn human_reachability(
@@ -937,12 +938,12 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
         eprintln!("Joined the mesh; initial sync failed: {error}. Retry with linn sync.");
     }
     if json {
-        println!("{}", serde_json::to_string(&output)?);
+        outln!("{}", serde_json::to_string(&output)?);
         return Ok(());
     }
     let style = super::presentation::current().out;
     match output {
-        Output::Synced(report) => render_report(&report),
+        Output::Synced(report) => render_report(&report)?,
         Output::Invitation {
             token,
             invitation,
@@ -985,18 +986,18 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
             }
             eprintln!("{}", err.title("On the other installation, run linn sync:pair --join and paste the invitation token."));
             if super::presentation::current().out.0 {
-                println!(
+                outln!(
                     "\n{}",
                     super::presentation::current()
                         .out
                         .title("Invitation token:")
                 );
             }
-            println!("{token}");
+            outln!("{token}");
         }
         Output::Status(status) => {
             if let Some(endpoint) = status.endpoint {
-                println!(
+                outln!(
                     "{}",
                     local_peer_heading(
                         style,
@@ -1006,14 +1007,14 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     )
                 );
                 if let Some(service) = status.service {
-                    println!("{} {service}", style.title("Mesh service:"));
+                    outln!("{} {service}", style.title("Mesh service:"));
                 }
                 if let Some(head) = status.head {
                     if !style.0 {
-                        println!("Membership revision: {head}");
+                        outln!("Membership revision: {head}");
                     }
                 } else {
-                    println!(
+                    outln!(
                         "{}",
                         style.warning(if style.0 {
                             "Pairing incomplete."
@@ -1023,7 +1024,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     );
                 }
                 if status.conflict {
-                    println!(
+                    outln!(
                         "{}",
                         style.error(if style.0 {
                             "Sync blocked: membership histories conflict."
@@ -1033,11 +1034,11 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     );
                 }
                 if status.pending_leave {
-                    println!(
+                    outln!(
                         "{}", style.warning(if style.0 { "Leaving paused: sync is disabled locally. Retry with linn sync:leave when the service is available." } else { "Local transport disabled; remote revocation outstanding. Retry linn sync:leave when the service is available." })
                     );
                 } else if !status.enabled {
-                    println!(
+                    outln!(
                         "{}",
                         style.warning(if style.0 {
                             "Sync disabled on this store."
@@ -1046,7 +1047,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                         })
                     );
                 }
-                println!("{}", transport_text(style, &status.transport));
+                outln!("{}", transport_text(style, &status.transport));
                 if let Some(error) = status.transport.error {
                     eprintln!(
                         "{}",
@@ -1060,7 +1061,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                         ))
                     );
                 }
-                println!(
+                outln!(
                     "{}",
                     style.labelled(if style.0 {
                         "Peers:"
@@ -1068,7 +1069,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                         "Peers (IDs identify store instances, not machines):"
                     })
                 );
-                style.gap();
+                style.gap()?;
                 for member in status.members {
                     let state = status.reachability.as_ref().and_then(|r| r.get(&member));
                     let reachability = if style.0 {
@@ -1078,7 +1079,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                             .map(ToString::to_string)
                             .unwrap_or_else(|| "unknown (not checked)".into())
                     };
-                    println!(
+                    outln!(
                         "{}",
                         named_peer_text(
                             style,
@@ -1091,7 +1092,7 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                     );
                 }
                 if status.reachability.is_none() {
-                    println!(
+                    outln!(
                         "{}",
                         style.quiet(if style.0 {
                             "Check connections: linn sync:status --check"
@@ -1100,12 +1101,12 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
                         })
                     );
                 } else {
-                    println!(
+                    outln!(
                         "{}", style.quiet(if style.0 { "Connections checked; a successful sync is not guaranteed." } else { "Reachability confirms membership authentication at check time; it does not guarantee a successful sync." })
                     );
                 }
             } else {
-                println!("This store has not joined a mesh. Pair with linn sync:pair.");
+                outln!("This store has not joined a mesh. Pair with linn sync:pair.");
             }
         }
         Output::Changed {
@@ -1117,36 +1118,36 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
             use crate::mesh::pairing::Change;
             match operation {
                 Change::Paired => {
-                    println!("{}", style.success(if style.0 { "Pairing complete" } else { "This store joined the mesh." }));
+                    outln!("{}", style.success(if style.0 { "Pairing complete" } else { "This store joined the mesh." }));
                     if initial_sync.is_none() && initial_sync_error.is_none() {
-                        println!("Run linn sync to exchange records and deletions.");
+                        outln!("Run linn sync to exchange records and deletions.");
                     }
                 }
-                Change::Revoked => println!("{}", style.success(if style.0 { "Peer removed. Offline peers will learn this when they reconnect." } else { "Peer revoked from the mesh. Offline peers learn the revocation when they reconnect." })),
+                Change::Revoked => outln!("{}", style.success(if style.0 { "Peer removed. Offline peers will learn this when they reconnect." } else { "Peer revoked from the mesh. Offline peers learn the revocation when they reconnect." })),
                 Change::Left => {
-                    println!(
+                    outln!(
                         "{}",
                         style.title(if style.0 { "Sync disabled on this store." } else { "This store's peer transport is disabled." })
                     );
                     if status.pending_leave {
-                        println!(
+                        outln!(
                             "{}", style.warning(if style.0 { "Leaving paused. Retry with linn sync:leave when the service is available." } else { "Remote revocation is outstanding. Retry linn sync:leave when the service is available." })
                         );
                     } else {
-                        println!(
+                        outln!(
                             "{}",
                             style.success(if style.0 { "Left the mesh." } else { "This store's peer ID has been revoked from the mesh." })
                         );
                     }
                 }
-                Change::Cancelled => println!("{}", style.success("Unused invitation cancelled.")),
+                Change::Cancelled => outln!("{}", style.success("Unused invitation cancelled.")),
                 Change::IdentityReset => {
-                    if style.0 { println!("{}\nRecords and deletions kept. Pair again with linn sync:pair.", style.success("Identity reset")); }
-                    else { println!("This store's identity and local enrollment were removed. Records and deletions were preserved. Enroll as a new peer with linn sync:pair."); }
+                    if style.0 { outln!("{}\nRecords and deletions kept. Pair again with linn sync:pair.", style.success("Identity reset")); }
+                    else { outln!("This store's identity and local enrollment were removed. Records and deletions were preserved. Enroll as a new peer with linn sync:pair."); }
                 },
             }
             if let Some(endpoint) = status.endpoint {
-                println!(
+                outln!(
                     "{}",
                     local_peer_heading(style, &endpoint, &status.names, false)
                 );
@@ -1154,10 +1155,10 @@ pub(super) fn render(output: Output, json: bool) -> Result<()> {
             if let Some(head) = status.head
                 && !style.0
             {
-                println!("Membership revision: {head}");
+                outln!("Membership revision: {head}");
             }
             if let Some(report) = initial_sync {
-                render_report(&report);
+                render_report(&report)?;
             }
         }
     }

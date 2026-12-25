@@ -109,6 +109,10 @@ named reference inside another pair of parentheses. Plain output and JSON retain
 full identity fields. Name discovery and caching are automatic; help and status
 do not present refreshing names as a user task.
 
+A closed downstream pipe during text or JSON rendering preserves the command
+status without a panic. Other output errors propagate. Streamed exports still
+report incomplete writes.
+
 Raw export bytes remain unchanged. Invitation tokens remain
 unstyled, with a heading only in human presentation. Safety notices and essential
 diagnostics remain visible in every mode. Do not interpret original content's

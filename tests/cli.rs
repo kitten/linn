@@ -27,6 +27,41 @@ fn cli(db: &std::path::Path, args: &[&str], body: Option<&str>) -> std::process:
     }
     child.wait_with_output().unwrap()
 }
+#[cfg(unix)]
+#[test]
+fn closed_stdout_does_not_panic() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("pipe.db");
+    assert!(
+        cli(&db, &["add", "-", "--unscoped"], Some("Pipe fixture."))
+            .status
+            .success()
+    );
+    for args in [
+        &["list"][..],
+        &["list", "--json"],
+        &["--help"],
+        &["sync:status"],
+    ] {
+        let (read, write) = UnixStream::pair().unwrap();
+        drop(read);
+        let output = Command::new(env!("CARGO_BIN_EXE_linn"))
+            .arg("--store")
+            .arg(&db)
+            .args(args)
+            .stdout(Stdio::from(OwnedFd::from(write)))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{args:?}: {output:?}"
+        );
+    }
+    cli(&db, &["daemon:stop"], None);
+}
+
 #[test]
 fn unknown_reference_and_link_warnings_quote_controls() {
     let tmp = tempfile::tempdir().unwrap();

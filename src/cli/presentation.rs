@@ -43,10 +43,11 @@ impl Style {
             text.into()
         }
     }
-    pub fn gap(self) {
+    pub fn gap(self) -> std::io::Result<()> {
         if self.0 {
-            println!();
+            outln!();
         }
+        Ok(())
     }
 }
 
