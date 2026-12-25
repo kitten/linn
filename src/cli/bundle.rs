@@ -2,12 +2,12 @@ use super::*;
 use std::{fs::File, io::Write, path::Path};
 #[derive(clap::Args)]
 #[command(
-    after_help = "Filters are ANDed; repeated --id references are ORed. References export whole records.\nDefault: current records. Full backup: export --all-states (no filters).\nFiltered history must include its lifecycle witnesses; references never pull in other bodies.\nFiltered exports omit unrelated tombstones. Import only bundles from trusted writers."
+    after_help = "The bundle is already JSONL. --json preserves the bundle format. With --output FILE, only the file receives the bundle.\nFilters are ANDed; repeated --id references are ORed. References export whole records.\nDefault: current records. Full backup: export --all-states (no filters).\nFiltered history must include its lifecycle witnesses; references never pull in other bodies.\nFiltered exports omit unrelated tombstones. Import only bundles from trusted writers."
 )]
 pub(super) struct ExportArgs {
     #[arg(long, help = "Exact original repository scope (case-insensitive)")]
     scope: Option<String>,
-    #[arg(long, value_parser = ["note", "doc"])]
+    #[arg(long, help="Include only notes or only documents", value_parser = ["note", "doc"])]
     kind: Option<String>,
     #[arg(long, help = "Created since a duration (7d, 24h) or RFC3339 timestamp")]
     since: Option<String>,

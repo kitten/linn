@@ -1023,6 +1023,34 @@ fn sync_timing_requires_explicit_opt_in() {
 }
 
 #[test]
+fn global_options_and_recovery_commands_are_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("custom path.db");
+    for (command, description) in [
+        ("list", "1 to 100"),
+        ("sync:revoke", "Full peer ID"),
+        ("export", "already JSONL"),
+        ("search", "Search terms"),
+        ("add", "Document path"),
+        ("show", "Record ID"),
+    ] {
+        let out = cli(&db, &[command, "--help"], None);
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            help.contains("Global options:") && help.contains(description),
+            "{help}"
+        );
+    }
+    let invalid = cli(&db, &["list", "--cursor", "broken"], None);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr)
+            .contains(&format!("linn --store '{}' list", db.display()))
+    );
+    cli(&db, &["daemon:stop"], None);
+}
+
+#[test]
 fn suggestions_quote_the_explicit_store() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("it's local.db");

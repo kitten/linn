@@ -11,7 +11,7 @@ pub(super) struct ListArgs {
         conflicts_with = "cursor"
     )]
     writer: Option<String>,
-    #[arg(long, value_parser = ["note", "doc"], conflicts_with = "cursor")]
+    #[arg(long, help="Include only notes or only documents", value_parser = ["note", "doc"], conflicts_with = "cursor")]
     kind: Option<String>,
     #[arg(
         long,
@@ -31,7 +31,7 @@ pub(super) struct ListArgs {
         conflicts_with = "cursor"
     )]
     expiring_within: Option<String>,
-    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+    #[arg(long, help="Records per page (1 to 100)", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
     limit: u32,
     #[arg(long, help = "Continue a list using its next cursor")]
     cursor: Option<String>,

@@ -56,9 +56,19 @@ use std::{
     after_help = "Find and read (follow up as needed):\n  linn search '\"git send\" allowed prefixes'\n  linn show <fetch-id>       open selected text\n  linn show:outline <ref>    another section in that document\n  linn search:more <cursor>  more hits for the same query\n\nSearches cover every repository by default.\nA related topic, a different package or version, or shared words is not an answer.\nNear misses are hints, not results. Stop when you have enough evidence; a miss is OK.\nSave reusable engineering discoveries; see linn add --help.\n\nExit codes: 0 results/success, 1 no results/not current, 2 command error, 3 damaged index."
 )]
 struct Args {
-    #[arg(long, global = true, help = "Override the account's local store file")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        help = "Override the account's local store file"
+    )]
     store: Option<PathBuf>,
-    #[arg(long, global = true, help = "Print stable machine-readable JSON")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        help = "Print stable machine-readable JSON"
+    )]
     json: bool,
     #[command(subcommand)]
     command: Command,
@@ -88,7 +98,10 @@ enum Command {
         hide = true,
         about = "Permanently remove a peer using its full ID"
     )]
-    SyncRevoke { peer: String },
+    SyncRevoke {
+        #[arg(help = "Full peer ID from sync:status")]
+        peer: String,
+    },
     #[command(
         name = "sync:leave",
         hide = true,
@@ -104,13 +117,13 @@ enum Command {
     #[command(
         name = "daemon:status",
         hide = true,
-        about = "Inspect this store’s background process"
+        about = "Inspect this store's background process"
     )]
     DaemonStatus,
     #[command(
         name = "daemon:stop",
         hide = true,
-        about = "Stop this store’s background process after pending work"
+        about = "Stop this store's background process after pending work"
     )]
     DaemonStop,
     #[command(about = "Export original records as a portable JSONL bundle")]
@@ -147,7 +160,7 @@ Filters:
   path:<glob>        source path; use when the task names a file or directory
                      * stops at /; ** crosses directories
   kind:note|doc      stored notes or imported documents
-  under:"heading"   heading path contains the value
+  under:"heading"    heading path contains the value
   id:<ref>           the record a reference names
   writer:<email>     exact stored writer
   scope:<org/repo>   exact repository scope (case-insensitive)
@@ -156,7 +169,10 @@ A reference is a record id, a fetch id, or a unique body-hash prefix of at least
 8 hex digits.
 Use --json for cards, related pointers, near misses and the next cursor."#
     )]
-    Search { query: String },
+    Search {
+        #[arg(help = "Search terms and optional filters in one argument")]
+        query: String,
+    },
     #[command(
         name = "search:more",
         about = "Read the next results of the same search"
@@ -167,6 +183,7 @@ Use --json for cards, related pointers, near misses and the next cursor."#
     },
     #[command(about = "Read original bytes; accepts a record id, fetch id, or unique hash prefix")]
     Show {
+        #[arg(help = "Record ID, fetch ID or unique hash prefix")]
         reference: String,
         #[arg(
             long,
@@ -179,9 +196,12 @@ Use --json for cards, related pointers, near misses and the next cursor."#
         about = "List a document's sections as openable pointers",
         after_help = "Up to 20 entries: document start and top two heading levels. Open with linn show <fetch-id>."
     )]
-    Outline { reference: String },
+    Outline {
+        #[arg(help = "Record ID, fetch ID or unique hash prefix")]
+        reference: String,
+    },
     #[command(
-        about = "Import a file unchanged as a document, or stdin (-) as a note.",
+        about = "Import a file unchanged as a document, or stdin (-) as a note",
         after_help = r#"Save useful engineering discoveries automatically: one finding, its context and
 available sources per note. Save new discoveries, not retrieved knowledge or its
 summaries. Write original text, not keyword hints.
@@ -190,6 +210,7 @@ Correct notes with --parent <ref> or linn add:close <ref> --reason correct.
 Use --stale-after only for known expiry."#
     )]
     Add {
+        #[arg(help = "Document path, or - to read a note from stdin")]
         file: PathBuf,
         #[arg(
             long,
@@ -213,6 +234,7 @@ Use --stale-after only for known expiry."#
         about = "Mark a record as no longer current; keep its original contents"
     )]
     Close {
+        #[arg(help = "Record ID, fetch ID or unique hash prefix")]
         reference: String,
         #[arg(long,value_parser=["supersede","correct","expire"], help = "Reason the target is no longer current")]
         reason: String,
@@ -227,6 +249,7 @@ Use --stale-after only for known expiry."#
         about = "Permanently delete a record and retain a deletion marker"
     )]
     Forget {
+        #[arg(help = "Record ID, fetch ID or unique hash prefix")]
         reference: String,
         #[arg(
             long,
@@ -313,9 +336,13 @@ async fn parse_args() -> Result<std::ops::ControlFlow<i32, Args>> {
                         | clap::error::ErrorKind::MissingSubcommand
                 ) {
                 let mut probe = raw.clone();
-                let help_index = (error.kind()==clap::error::ErrorKind::DisplayHelp).then(||probe
-                    .iter()
-                    .rposition(|a| a == "--help" || a == "-h" || a == "help")).flatten();
+                let help_index = (error.kind() == clap::error::ErrorKind::DisplayHelp)
+                    .then(|| {
+                        probe
+                            .iter()
+                            .rposition(|a| a == "--help" || a == "-h" || a == "help")
+                    })
+                    .flatten();
                 if help_index.is_none() {
                     probe.push("sync:status".into());
                 }
@@ -339,11 +366,25 @@ async fn parse_args() -> Result<std::ops::ControlFlow<i32, Args>> {
                     let mut command =
                         command.mut_subcommand("sync:pair", |c| c.hide(enrolled != Some(false)));
                     command.render_help()
-                } else {error.render()}
-            } else {error.render()};
-            let style=if error.use_stderr(){policy.err}else{policy.out};
-            let mut text=if style.0 {rendered.ansi().to_string()} else {rendered.to_string()};
-            if !text.ends_with('\n') {text.push('\n');}
+                } else {
+                    error.render()
+                }
+            } else {
+                error.render()
+            };
+            let style = if error.use_stderr() {
+                policy.err
+            } else {
+                policy.out
+            };
+            let mut text = if style.0 {
+                rendered.ansi().to_string()
+            } else {
+                rendered.to_string()
+            };
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
             if error.use_stderr() {
                 let _ = io::Write::write_fmt(&mut io::stderr().lock(), format_args!("{text}"));
             } else {
@@ -1051,6 +1092,18 @@ fn pointer_json(pointers: &[crate::storage::Pointer]) -> Vec<serde_json::Value> 
 // Never rewrite an arbitrary record ID, path or embedded diagnostic.
 fn recovery_message(error: &Error) -> String {
     let message = error.to_string();
+    match message.as_str() {
+        "invalid list cursor" | "store changed; start a new list" => {
+            return format!("{message}. Run {} list again.", presentation::command());
+        }
+        "store has left or has conflicting membership; explicitly reset identity before enrolling again" => {
+            return format!(
+                "{message}. Review {} sync:reset-identity --help before resetting.",
+                presentation::command()
+            );
+        }
+        _ => {}
+    }
     for instruction in [
         "invalid search cursor; run linn search again",
         "this store is not paired; use linn sync:pair or redeem an invitation",

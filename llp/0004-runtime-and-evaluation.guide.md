@@ -47,6 +47,12 @@ filters, references and pagination without requiring fetch-ID citations. Query
 guidance favors specific source words and exact identifiers, with distinguishing
 context as needed, rather than a prescribed word count.
 
+Group store selection and JSON output under global options. Export always
+writes a JSONL bundle, including with `--json`. A file destination gets the
+bundle without a second result on stdout. Invalid or stale list cursors
+suggest a fresh list on the selected store. When re-enrollment needs an
+identity reset, point to the reset command's help before changing membership.
+
 Help describes conditional navigation: scan headings and excerpts, then open a
 promising fetch reference before relying on its original text. Use outline to
 locate another section in the same document, or pagination for more candidates
