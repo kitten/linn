@@ -1268,8 +1268,10 @@ include encoded Item-frame byte size with ID/hash.
 Size is a conservative reservation bound including JSON escaping and frame
 overhead, not an unchecked hint. Migration 11 maintains
 them, the current hash/scope and stable ordinal as rebuildable derived metadata
-in the same libSQL file. Preserve ordinals for existing IDs when repairing this
-index. Never alter the immutable
+in the same libSQL file. Preserve positive ordinals for existing IDs when repairing this
+index. Zero is the initial cursor. Reject nonpositive ordinals during snapshot,
+inventory and integrity checks. Rebuild assigns affected IDs fresh ordinals
+and resets receipts and lineage. Never alter the immutable
 envelope or introduce another persistent data file. Validate actual bytes and the 16 MiB frame limit
 before allocation/application; an understated size cannot expand the window.
 An obsolete size, mismatched original or invalid end flag falls back to validated

@@ -192,7 +192,22 @@ fn verified_receipt(row: &libsql::Row, peer: &str, epoch: [u8; 16]) -> Option<(u
         .then_some((cutoff, token))
 }
 
+// Zero is the first-page sentinel. A nonpositive key would disappear even
+// from a full inventory. This is a primary-key range probe, not a scan.
+async fn check_ordinals(db: &Connection) -> Result<()> {
+    let mut rows = db
+        .query("SELECT 1 FROM sync_sizes WHERE ordinal<=0 LIMIT 1", ())
+        .await?;
+    if rows.next().await?.is_some() {
+        return Err(Error::Invalid(
+            "invalid sync inventory ordinal; run linn index:rebuild".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn check_inventory(db: &Connection) -> Result<()> {
+    check_ordinals(db).await?;
     let mut rows=db.query("SELECT EXISTS(SELECT id,hash,scope,frame_bytes,envelope_bytes FROM sync_sizes EXCEPT SELECT * FROM sync_size_source)
       OR EXISTS(SELECT * FROM sync_size_source EXCEPT SELECT id,hash,scope,frame_bytes,envelope_bytes FROM sync_sizes)
       OR NOT EXISTS(SELECT 1 FROM sync_lineage WHERE singleton=1 AND typeof(stamp)='blob' AND length(stamp)=16)
@@ -307,6 +322,7 @@ impl Replica {
         floor: u64,
     ) -> Result<InventoryPage> {
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
+        check_ordinals(&tx).await?;
         let after = after.unwrap_or("");
         let cutoff = cutoff
             .map(i64::try_from)
@@ -407,6 +423,7 @@ impl Replica {
     }
     pub(crate) async fn source_snapshot(&self) -> Result<u64> {
         let tx = self.transaction(TransactionBehavior::Deferred).await?;
+        check_ordinals(&tx).await?;
         let mut rows = tx
             .query("SELECT coalesce(max(ordinal),0) FROM sync_sizes", ())
             .await?;
@@ -698,6 +715,7 @@ impl Replica {
             tx.execute_batch(
                 "DELETE FROM sync_receipts;
                 INSERT OR REPLACE INTO sync_lineage VALUES(1,randomblob(16));
+                DELETE FROM sync_sizes WHERE ordinal<=0;
                 INSERT INTO sync_sizes(id,hash,scope,frame_bytes,envelope_bytes) SELECT * FROM sync_size_source WHERE true ON CONFLICT(id) DO UPDATE SET hash=excluded.hash,scope=excluded.scope,frame_bytes=excluded.frame_bytes,envelope_bytes=excluded.envelope_bytes; DELETE FROM sync_sizes WHERE NOT EXISTS(SELECT 1 FROM sync_size_source s WHERE s.id=sync_sizes.id);",
             )
             .await?;
@@ -1892,6 +1910,48 @@ mod schema_tests {
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, end);
         r.rebuild().await.unwrap();
         assert_eq!(r.issue_receipt("p", next, end).await.unwrap().0, 0);
+    }
+
+    #[tokio::test]
+    async fn invalid_inventory_ordinals_cannot_hide_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Replica::open(&dir.path().join("ordinal.db")).await.unwrap();
+        for id in ["a", "b", "c"] {
+            r.apply(&item(id), None).await.unwrap();
+        }
+        r.finish().await.unwrap();
+        let cutoff = r.source_snapshot().await.unwrap();
+        let token = r.issue_receipt("peer", [0; 16], cutoff).await.unwrap().1;
+        r.db.execute_batch("UPDATE sync_sizes SET ordinal=0 WHERE id='a'; UPDATE sync_sizes SET ordinal=-1 WHERE id='b'").await.unwrap();
+        assert!(check_inventory(&r.db).await.is_err());
+        assert!(r.source_snapshot().await.is_err());
+        assert!(
+            r.inventory_range(false, None, None, Some(cutoff), 0)
+                .await
+                .is_err()
+        );
+        r.rebuild().await.unwrap();
+        check_inventory(&r.db).await.unwrap();
+        let end = r.source_snapshot().await.unwrap();
+        assert!(end > cutoff);
+        assert_eq!(r.issue_receipt("peer", token, end).await.unwrap().0, 0);
+        let page = r
+            .inventory_range(false, None, None, Some(end), 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|e| e.entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        let old = r
+            .inventory_range(false, None, None, Some(cutoff), 0)
+            .await
+            .unwrap();
+        assert_eq!(old.entries.len(), 1);
+        assert_eq!(old.entries[0].entry.id, "c");
     }
 
     #[tokio::test]
