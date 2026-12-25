@@ -2031,7 +2031,9 @@ and show cohort denominators. Include the round/level, direct-round completion,
 reached count, pending assignments and the `discovery_expired` window state; distinguish prior-round distribution from
 final-round coverage. Show sharing as soon as the first L1 downward transfer
 starts, including this store in that round's distribution count. Later subtree
-collection can overlap it. Recompute final coverage independently. Publish snapshots after each assignment outcome and durably committed peer
+collection can overlap it. Once sharing starts, keep the displayed phase
+at sharing during reconciliation. Preserve the current protocol phase and
+recompute final coverage independently. Publish snapshots after each assignment outcome and durably committed peer
 transfer, including distribution to this peer. Label received items “changes
 applied here” to distinguish them from outgoing edits. Completion appears once
 on stdout; JSON retains the structured report without a second human completion summary. Applied-change

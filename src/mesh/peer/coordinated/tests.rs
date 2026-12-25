@@ -2335,6 +2335,14 @@ async fn native_job_progress_filters_runs_and_observes_indexing_without_heartbea
     assert!(peer.job_progress(&run, Some(during)).is_none());
     peer.store.indexing.store(false, Ordering::Release);
     assert_eq!(peer.job_progress(&run, Some(during)).unwrap().0, previous);
+    let mut report = first.report.clone();
+    report.distributed.push(peer.local.clone());
+    peer.phase(&run, Phase::Distributing, &mut report);
+    report.distributed.clear();
+    peer.phase(&run, Phase::Collecting, &mut report);
+    let (_, progress) = peer.job_progress(&run, None).unwrap();
+    assert_eq!(progress.phase, Phase::Distributing);
+    assert!(progress.report.distributed.is_empty());
     peer.phase(&run, Phase::Complete, &mut first.report.clone());
     assert!(peer.job_progress(&run, None).is_none());
     peer.shutdown().await.unwrap();

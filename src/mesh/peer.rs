@@ -46,6 +46,7 @@ struct Entry {
     parent: Option<String>,
     children: BTreeSet<String>,
     phase: Phase,
+    sharing_started: bool,
     report: Report,
     progress: Progress,
     ended: tokio::sync::watch::Sender<bool>,
@@ -73,7 +74,13 @@ impl Entry {
         }
         Some(super::status::Job {
             id: id.into(),
-            phase: self.phase,
+            // Reconciliation can invalidate early coverage and collect more
+            // changes after sharing starts. Only the displayed phase is sticky.
+            phase: if self.sharing_started {
+                Phase::Distributing
+            } else {
+                self.phase
+            },
             indexing,
             report: self.report.clone(),
         })
@@ -925,6 +932,7 @@ impl Peer {
                 parent: parent.map(str::to_owned),
                 children: BTreeSet::new(),
                 phase: Phase::Collecting,
+                sharing_started: false,
                 report: Report::new(&job.run, &self.local),
                 progress: Progress::default(),
                 ended: tokio::sync::watch::channel(false).0,
@@ -953,6 +961,7 @@ impl Peer {
                 report.traversal = Some(current.clone());
             }
             entry.progress.advance();
+            entry.sharing_started |= phase == Phase::Distributing;
             entry.phase = phase;
             entry.report = report.clone();
             if phase.is_terminal() {
