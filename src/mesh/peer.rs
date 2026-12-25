@@ -853,6 +853,7 @@ impl Peer {
                     round,
                     context,
                     delta,
+                    nul_ids,
                 } => {
                     replica = true;
                     drop(handshake);
@@ -861,7 +862,7 @@ impl Peer {
                         &mut recv,
                         &remote,
                         &run,
-                        (round, context, delta),
+                        (round, context, delta, nul_ids),
                         connection.stable_id(),
                     )
                     .await
@@ -1037,7 +1038,7 @@ impl Peer {
         recv: &mut RecvStream,
         peer: &str,
         run: &str,
-        round: (u8, u64, bool),
+        round: (u8, u64, bool, bool),
         connection: usize,
     ) -> Result<()> {
         let result = self
@@ -1056,10 +1057,10 @@ impl Peer {
         recv: &mut RecvStream,
         peer: &str,
         run: &str,
-        operation: (u8, u64, bool),
+        operation: (u8, u64, bool, bool),
         connection: usize,
     ) -> Result<()> {
-        let (round, context, delta) = operation;
+        let (round, context, delta, nul_ids) = operation;
         #[cfg(test)]
         if let round @ 1..=2 = round {
             self.replica_rounds[usize::from(round - 1)].fetch_add(1, Ordering::Relaxed);
@@ -1107,6 +1108,7 @@ impl Peer {
             run,
             round,
             delta,
+            nul_ids,
             job,
             stream: source_stream,
             cutoff,

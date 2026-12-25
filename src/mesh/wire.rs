@@ -82,6 +82,8 @@ pub enum Frame {
         round: u8,
         context: u64,
         delta: bool,
+        #[serde(default)]
+        nul_ids: bool,
     },
     DeltaInventory {
         tombstones: bool,

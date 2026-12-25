@@ -2437,6 +2437,12 @@ Preserve nonempty legacy IDs with embedded NULs in inventory, sync and
 bundle frames using JSON escaping. Match the complete ID, including for
 tombstones. An empty ID cannot advance an inventory cursor and is invalid.
 
+The receiver advertises length-aware IDs with the optional `nul_ids` boolean
+on the replica stream opener. Absence means false. Refuse a full or delta
+page or Get containing a NUL ID with a version failure when support is absent,
+including for tombstones. Upgrade both endpoints before syncing such stores.
+Ordinary IDs remain interoperable with older peers.
+
 Bundle version 1 has a header `{"format":"linn-export","version":1}`, then
 tagged `item` frames containing the sync Item fields, then an `end` frame with
 the item count and SHA-256 of the exact item lines including newlines.

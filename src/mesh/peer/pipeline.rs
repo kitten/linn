@@ -384,6 +384,7 @@ impl Peer {
                 round: operation.0,
                 context: operation.1,
                 delta,
+                nul_ids: true,
             },
         )
         .await?;

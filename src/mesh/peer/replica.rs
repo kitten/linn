@@ -5,6 +5,7 @@ pub(super) struct ReplicaSource<'a> {
     pub remote: &'a str,
     pub run: &'a str,
     pub round: u8,
+    pub nul_ids: bool,
     pub delta: bool,
     pub job: Arc<SignedRun>,
     pub stream: source::Stream,
@@ -14,6 +15,35 @@ pub(super) struct ReplicaSource<'a> {
     pub delta_started: bool,
     pub revision: Option<u64>,
 }
+// A legacy SQLite reader may truncate an ID at the first NUL. Never
+// advertise even a tombstone to a receiver without length-aware reads.
+fn compatible_ids<'a>(nul_ids: bool, mut ids: impl Iterator<Item = &'a str>) -> Result<()> {
+    if !nul_ids && ids.any(|id| id.contains('\0')) {
+        return Err(
+            Kind::Version.error("legacy record IDs require a newer Linn on the receiving peer")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn require_length_aware_receiver_only_for_legacy_ids() {
+    let old: Frame = serde_json::from_str(
+        r#"{"type":"replica","body":{"run":"r","round":1,"context":0,"delta":false}}"#,
+    )
+    .unwrap();
+    let Frame::Replica { nul_ids, .. } = old else {
+        panic!()
+    };
+    assert!(!nul_ids);
+    assert!(compatible_ids(nul_ids, ["a", "b"].into_iter()).is_ok());
+    for id in ["a\0b", "\0"] {
+        let error = compatible_ids(nul_ids, ["a", id].into_iter()).unwrap_err();
+        assert_eq!(Kind::of(&error), Kind::Version);
+        assert!(compatible_ids(true, [id].into_iter()).is_ok());
+    }
+}
+
 impl ReplicaSource<'_> {
     pub async fn serve(&mut self, send: &mut SendStream, recv: &mut RecvStream) -> Result<()> {
         loop {
@@ -87,6 +117,10 @@ impl ReplicaSource<'_> {
                 else {
                     return Err(protocol("sized delta inventory expected"));
                 };
+                compatible_ids(
+                    self.nul_ids,
+                    page.entries.iter().map(|e| e.entry.id.as_str()),
+                )?;
                 Frame::DeltaEntries {
                     entries: page.entries,
                     done,
@@ -131,11 +165,16 @@ impl ReplicaSource<'_> {
         else {
             return Err(protocol("sized inventory expected"));
         };
+        compatible_ids(
+            self.nul_ids,
+            page.entries.iter().map(|e| e.entry.id.as_str()),
+        )?;
         self.floor = page.floor;
         wire::send_progress(send, Frame::InventoryPage(page), &self.progress).await?;
         Ok(())
     }
     async fn get(&self, send: &mut SendStream, id: String) -> Result<()> {
+        compatible_ids(self.nul_ids, std::iter::once(id.as_str()))?;
         let scope = self.stream.scope.clone();
         #[cfg(test)]
         wire::metrics::source_read(&self.peer.local);
