@@ -1606,6 +1606,74 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn cold_rebuild_recovers_unreadable_fts_structure_records() {
+        for table in ["fts", "stem"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cold.db");
+            let r = Replica::open(&path).await.unwrap();
+            let original = item("a");
+            r.apply(&original, None).await.unwrap();
+            r.finish().await.unwrap();
+            assert_eq!(
+                r.db.execute(
+                    &format!("UPDATE {table}_data SET block=x'ffffffffffff' WHERE id=10"),
+                    ()
+                )
+                .await
+                .unwrap(),
+                1
+            );
+            drop(r);
+            let r = Replica::open(&path).await.unwrap();
+            r.db.execute_batch("CREATE TEMP TRIGGER fail_reset BEFORE DELETE ON sections BEGIN SELECT RAISE(ABORT,'injected rollback'); END;").await.unwrap();
+            assert!(
+                r.rebuild()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("injected rollback")
+            );
+            let mut rows =
+                r.db.query(&format!("SELECT block FROM {table}_data WHERE id=10"), ())
+                    .await
+                    .unwrap();
+            assert_eq!(
+                rows.next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<Vec<u8>>(0)
+                    .unwrap(),
+                [255; 6]
+            );
+            drop(rows);
+            r.db.execute_batch("DROP TRIGGER temp.fail_reset")
+                .await
+                .unwrap();
+            drop(r);
+            let r = Replica::open(&path).await.unwrap();
+            r.rebuild().await.unwrap();
+            assert_eq!(
+                r.get("a", None).await.unwrap().unwrap().envelope,
+                original.envelope
+            );
+            let mut rows =
+                r.db.query(
+                    &format!("SELECT count(*) FROM {table} WHERE {table} MATCH 'original'"),
+                    (),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                1
+            );
+            drop(rows);
+            Store::open(&path).await.unwrap().integrity().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn erasure_recovers_damaged_lexical_indexes() {
         for damage in [
             "UPDATE stem_data SET block=x'80' WHERE id=1",

@@ -599,6 +599,10 @@ with FTS5 rebuild after clearing its content to discard stale segments and
 column totals. Clear both indexes before deleting sections during reconstruction
 or applying the first new replica tombstone. If corrupt stem totals prevent
 deletion, rebuild from FTS5 content first and retry within the transaction.
+If FTS5 reports a corrupt virtual table while connecting to an index during
+full replacement, obtain an empty structure record (row 10) from a temporary
+FTS5 table in the same engine before running the native reset. Keep that
+repair inside the transaction so subsequent failures restore the prior state.
 Local forget checks retained postings under the writer lock and regenerates
 damaged lexical indexes from sections before erasure. Propagate other storage errors without consuming staging.
 A resident replica may reuse its own successful lexical publication while

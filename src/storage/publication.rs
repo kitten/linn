@@ -158,9 +158,39 @@ impl Publication {
     }
 }
 
+// A damaged FTS5 structure record can prevent even the native rebuild
+// command from connecting. Only bootstrap inside a full replacement, and
+// obtain the empty structure from this engine instead of encoding its format.
+async fn reconnect_lexical(db: &Connection) -> Result<()> {
+    for table in ["fts", "stem"] {
+        match db
+            .prepare(&format!("SELECT rowid FROM main.{table} LIMIT 0"))
+            .await
+        {
+            Ok(_) => continue,
+            Err(libsql::Error::SqliteFailure(code, message))
+                if code == libsql::ffi::SQLITE_CORRUPT_VTAB
+                    && message == format!("vtable constructor failed: {table}")
+                    && !db.is_autocommit() => {}
+            Err(error) => {
+                return Err(error.into());
+            }
+        }
+        db.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE temp.linn_fts_reset USING fts5(text);
+            INSERT OR REPLACE INTO main.{table}_data(id,block)
+                SELECT id,block FROM temp.linn_fts_reset_data WHERE id=10;
+            DROP TABLE temp.linn_fts_reset;"
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
 // Reset both indexes before section triggers try to remove individual
 // postings. Even a successful DELETE can leave damaged segments behind.
 pub(super) async fn clear_lexical(db: &Connection) -> Result<()> {
+    reconnect_lexical(db).await?;
     db.execute("INSERT INTO fts(fts) VALUES('delete-all')", ())
         .await?;
     match db.execute("DELETE FROM stem", ()).await {
