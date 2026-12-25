@@ -1154,7 +1154,9 @@ fn recovery_text(message: String, cmd: &str) -> String {
         "invalid list cursor" | "store changed; start a new list" => {
             return format!("{message}. Run {} list again.", cmd);
         }
-        "store has left or has conflicting membership; explicitly reset identity before enrolling again" =>
+        "store has left or has conflicting membership; explicitly reset identity before enrolling again"
+        | "store has left or has conflicting membership; reset identity explicitly"
+        | "this store is enrolled with another mesh service; reset identity explicitly before changing it" =>
         {
             return format!(
                 "{message}. Review {} sync:reset-identity --help before resetting.",
@@ -1246,8 +1248,18 @@ mod help_context_tests {
                 message.replace("linn ", &format!("{cmd} ")) + suffix
             );
         }
-        let reset=super::recovery_text("store has left or has conflicting membership; explicitly reset identity before enrolling again".into(),"linn --store 'example'");
-        assert!(reset.contains("linn --store 'example' sync:reset-identity --help"));
+        for reason in [
+            "store has left or has conflicting membership; explicitly reset identity before enrolling again",
+            "store has left or has conflicting membership; reset identity explicitly",
+            "this store is enrolled with another mesh service; reset identity explicitly before changing it",
+        ] {
+            let reset = super::recovery_text(reason.into(), "linn --store 'example'");
+            assert!(reset.starts_with(reason));
+            assert!(
+                reset.contains("linn --store 'example' sync:reset-identity --help"),
+                "{reset}"
+            );
+        }
         assert!(!super::derived_damage(
             "original record integrity: block coverage mismatch"
         ));

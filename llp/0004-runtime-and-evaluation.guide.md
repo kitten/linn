@@ -50,8 +50,9 @@ context as needed, rather than a prescribed word count.
 Group store selection and JSON output under global options. Export always
 writes a JSONL bundle, including with `--json`. A file destination gets the
 bundle without a second result on stdout. Invalid or stale list cursors
-suggest a fresh list on the selected store. When re-enrollment needs an
-identity reset, point to the reset command's help before changing membership.
+suggest a fresh list on the selected store. When invitation creation,
+redemption or a service change requires an identity reset, point to the
+selected store's reset command help before changing membership.
 
 Help describes conditional navigation: scan headings and excerpts, then open a
 promising fetch reference before relying on its original text. Use outline to
