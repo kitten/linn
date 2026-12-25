@@ -936,6 +936,52 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn full_disk_keeps_originals_and_staging_for_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("full.db");
+        let replica = Replica::open(&path).await.unwrap();
+        let original = item("a");
+        let incoming = item_with_body("b", &"Original bytes.\n".repeat(2048));
+        replica.apply(&original, None).await.unwrap();
+        replica.finish().await.unwrap();
+        replica.apply(&incoming, None).await.unwrap();
+
+        // Limit this writer to its current file size, leaving the host disk alone.
+        let mut rows = replica.db.query("PRAGMA page_count", ()).await.unwrap();
+        let pages: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        drop(rows);
+        replica
+            .db
+            .execute_batch(&format!("PRAGMA max_page_count={pages}"))
+            .await
+            .unwrap();
+        let error = replica.finish().await.unwrap_err();
+        assert!(error.to_string().contains("disk is full"), "{error}");
+        drop(replica);
+
+        let replica = Replica::open(&path).await.unwrap();
+        let mut rows = replica
+            .db
+            .query(
+                "SELECT (SELECT count(*) FROM records), (SELECT id FROM sync_incoming)",
+                (),
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 1);
+        assert_eq!(row.get::<String>(1).unwrap(), "b");
+        drop(row);
+        drop(rows);
+        replica.finish().await.unwrap();
+        for expected in [original, incoming] {
+            let actual = replica.get(&expected.id, None).await.unwrap().unwrap();
+            assert_eq!(actual.envelope, expected.envelope);
+        }
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn incremental_catalog_does_not_materialize_unrelated_headers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("headers.db");
