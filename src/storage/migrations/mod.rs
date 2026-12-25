@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0017-inventory-receipts.sql"),
     include_str!("0018-surface-first.sql"),
     include_str!("0019-physical-means.sql"),
+    include_str!("0020-replica-coverage.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 

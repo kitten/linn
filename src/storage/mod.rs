@@ -2657,7 +2657,7 @@ impl Store {
         let stage = crate::diagnostics::sync::start("index_catalog");
         self.publish_catalog(additions).await?;
         drop(stage);
-        self.complete_publication().await
+        self.complete_publication(true).await
     }
     async fn statistics(&mut self) -> Result<()> {
         self.statistics_timed(&mut StartupTiming::new(), None).await
@@ -3463,7 +3463,7 @@ impl Store {
         self.publish_pos().await?;
         self.publish_catalog(None).await?;
         self.links = links;
-        self.complete_publication().await
+        self.complete_publication(false).await
     }
     pub async fn integrity(&self) -> Result<()> {
         let snapshot = self.publication_transaction().await?;

@@ -240,7 +240,7 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) async fn complete_publication(&self) -> Result<()> {
+    pub(super) async fn complete_publication(&self, dense: bool) -> Result<()> {
         let tx = self.publication_transaction().await?;
         self.verify_source_version(&tx).await?;
         tx.execute(
@@ -248,6 +248,22 @@ impl Store {
             [self.pair_lookup_identity()?],
         )
         .await?;
+        // Rebuilds construct dense physical rows and additions extend a
+        // verified dense base. Local erasure may have retained key gaps.
+        if dense {
+            tx.execute(
+                "INSERT OR REPLACE INTO projections SELECT 'replica-coverage-v1',value
+                FROM projections WHERE key='record-read-v1'",
+                (),
+            )
+            .await?;
+        } else {
+            tx.execute(
+                "DELETE FROM projections WHERE key='replica-coverage-v1'",
+                (),
+            )
+            .await?;
+        }
         tx.execute("DELETE FROM sync_state WHERE key='pending'", ())
             .await?;
         tx.commit().await?;

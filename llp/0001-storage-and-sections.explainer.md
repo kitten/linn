@@ -561,6 +561,13 @@ order. Backfill by canonical position and retire entries with their surfaces.
 Version 19 keys section means by physical block and exposes canonical block
 IDs through ordered_means. Remap prior keys through a disjoint negative
 range. Retire obsolete means and beam terms and update only changed rows.
+Version 20 certifies dense replica coverage with the exact published read
+catalog stamp and counts. Changes to the covered derived tables invalidate
+the certificate. Record and section writes already invalidate the structure
+and read catalog. An empty certificate requires the full legacy join before
+reuse. A missing or mismatched certificate requires reconstruction. Only
+dense reconstruction and extension of verified dense rows may certify a
+publication. Local erasure leaves the next publication uncertified.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 

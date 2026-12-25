@@ -136,7 +136,8 @@ impl Additions {
     async fn compatible(db: &Connection) -> Result<bool> {
         let mut rows = db
             .query(
-                "SELECT s.value,c.value FROM projections s
+                "SELECT s.value,c.value,d.value FROM projections s
+             JOIN projections d ON d.key='replica-coverage-v1'
              JOIN projections c ON c.key='record-read-v1'
              JOIN projections m ON m.key='block-model-v1' AND m.value=?
              JOIN projections h ON h.key='record-headers-v1'
@@ -151,8 +152,10 @@ impl Additions {
             return Ok(false);
         };
         let generation: Vec<u8> = row.get(0)?;
+        let catalog: Vec<u8> = row.get(1)?;
+        let certificate: Vec<u8> = row.get(2)?;
         let Ok((2, stamp, records, blocks)) =
-            serde_json::from_slice::<(u8, Vec<u8>, usize, usize)>(&row.get::<Vec<u8>>(1)?)
+            serde_json::from_slice::<(u8, Vec<u8>, usize, usize)>(&catalog)
         else {
             return Ok(false);
         };
@@ -161,6 +164,10 @@ impl Additions {
         {
             return Ok(false);
         }
+        if !certificate.is_empty() {
+            return Ok(certificate == catalog);
+        }
+        // Pre-certificate stores still need the complete coverage check.
         drop(rows);
         let mut rows = db
             .query(
@@ -1062,6 +1069,29 @@ mod schema_tests {
         }
         replica.finish().await.unwrap();
         assert!(Additions::compatible(&replica.db).await.unwrap());
+        // Upgrades take the old coverage check exactly until publication.
+        let tx = replica
+            .transaction(TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        tx.execute(
+            "UPDATE projections SET value=x'' WHERE key='replica-coverage-v1'",
+            (),
+        )
+        .await
+        .unwrap();
+        assert!(Additions::compatible(&tx).await.unwrap());
+        tx.execute("DELETE FROM vectors WHERE id=2", ())
+            .await
+            .unwrap();
+        tx.execute(
+            "INSERT OR REPLACE INTO projections VALUES('replica-coverage-v1',x'')",
+            (),
+        )
+        .await
+        .unwrap();
+        assert!(!Additions::compatible(&tx).await.unwrap());
+        tx.rollback().await.unwrap();
         for invalidate in [
             "UPDATE projections SET value=x'00' WHERE key='block-model-v1'",
             "UPDATE projections SET value=x'00' WHERE key='structure'",
@@ -1073,6 +1103,13 @@ mod schema_tests {
             "UPDATE block_order SET id=0 WHERE id=1",
             "INSERT INTO block_order VALUES(4,4)",
             "DELETE FROM vectors WHERE id=2",
+            "DELETE FROM nav_blocks WHERE id=1",
+            "UPDATE record_read_index SET eligible=0 WHERE record='a'",
+            "DELETE FROM record_expiry_totals",
+            "DELETE FROM surface_first",
+            "DELETE FROM nav_surface",
+            "DELETE FROM projections WHERE key='replica-coverage-v1'",
+            "UPDATE projections SET value=x'01' WHERE key='replica-coverage-v1'",
             "UPDATE vectors SET emb=x'00' WHERE id=1",
         ] {
             let tx = replica
