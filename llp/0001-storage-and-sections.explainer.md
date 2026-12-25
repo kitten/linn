@@ -584,6 +584,11 @@ Version 22 discards legacy receipts and uncertified bases. Changes to lifecycle
 metadata and lexical postings invalidate replica coverage. Rebuild clears
 the external FTS index before deleting sections, avoiding a second deletion
 of missing postings. Normal erasure retains synchronous secure deletion.
+Version 23 removes the six version 22 triggers on FTS5 shadow tables because
+defensive SQLite connections reject schemas containing them. Before retaining
+a lexical publication, check exact row coverage and stem source text against
+sections once under the writer lock. Missing or changed rows require full
+reconstruction. Ordinary startup performs no additional scan.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 

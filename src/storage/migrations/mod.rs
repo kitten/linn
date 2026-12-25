@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0020-replica-coverage.sql"),
     include_str!("0021-retained-postings.sql"),
     include_str!("0022-publication-guards.sql"),
+    include_str!("0023-defensive-fts.sql"),
 ];
 pub(super) const VERSION: usize = MIGRATIONS.len();
 
@@ -145,6 +146,58 @@ mod tests {
             row.get::<i64>(1).unwrap() as usize,
             item.envelope.as_ref().map_or(0, String::len)
         );
+    }
+
+    #[tokio::test]
+    async fn defensive_schema_reads_after_upgrade() {
+        use libsql::ffi;
+        for version in [0, 12, 22] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("defensive.db");
+            let database = libsql::Builder::new_local(&path).build().await.unwrap();
+            let db = database.connect().unwrap();
+            apply_steps(&db, &MIGRATIONS[..version]).await.unwrap();
+            apply(&db).await.unwrap();
+            let mut rows = db
+                .query(
+                    "SELECT name FROM sqlite_schema WHERE type='trigger'
+                AND tbl_name IN (SELECT name FROM pragma_table_list WHERE type='shadow')",
+                    (),
+                )
+                .await
+                .unwrap();
+            assert!(rows.next().await.unwrap().is_none(), "schema {version}");
+            drop(rows);
+            drop(db);
+            drop(database);
+
+            // Set defensive mode before SQLite parses the persisted schema.
+            let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            let mut handle = std::ptr::null_mut();
+            // SAFETY: the fresh handle is used synchronously and closed exactly once.
+            unsafe {
+                assert_eq!(
+                    ffi::sqlite3_open(path.as_ptr(), &mut handle),
+                    ffi::SQLITE_OK
+                );
+                let mut enabled = 0i32;
+                let config = ffi::sqlite3_db_config(
+                    handle,
+                    ffi::SQLITE_DBCONFIG_DEFENSIVE,
+                    1i32,
+                    &mut enabled as *mut i32,
+                );
+                let read = ffi::sqlite3_exec(
+                    handle,
+                    c"SELECT count(*) FROM records".as_ptr(),
+                    None,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                ffi::sqlite3_close(handle);
+                assert_eq!((config, enabled, read), (ffi::SQLITE_OK, 1, ffi::SQLITE_OK));
+            }
+        }
     }
 
     #[tokio::test]

@@ -117,19 +117,35 @@ impl Store {
             .execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)", ())
             .await
             .map_err(|e| Error::Invalid(format!("exact index integrity: {e}")))?;
-        let mut rows=snapshot.query("SELECT EXISTS(SELECT 1 FROM sections s LEFT JOIN stem t ON t.rowid=s.id
-            WHERE t.text IS NOT (s.heading || char(10) || s.body))
-            OR EXISTS(SELECT 1 FROM stem t LEFT JOIN sections s ON s.id=t.rowid WHERE s.id IS NULL)",()).await?;
-        if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
-            return Err(Error::Invalid("stem posting coverage mismatch".into()));
+        if !lexical_coverage(&snapshot).await? {
+            return Err(mismatch("lexical posting"));
         }
-        drop(rows);
         self.db
             .execute("INSERT INTO stem(stem) VALUES('integrity-check')", ())
             .await?;
         snapshot.rollback().await?;
         Ok(())
     }
+}
+
+// FTS5 shadow tables must not have persistent triggers. Check retained rows
+// once under the publication lock before extending an otherwise valid base.
+// Equal counts alone miss a substituted row or a changed stem document.
+pub(super) async fn lexical_coverage(db: &Connection) -> Result<bool> {
+    let mut rows = db
+        .query(
+            "SELECT (SELECT count(*) FROM fts_docsize)=(SELECT count(*) FROM sections)
+            AND (SELECT count(*) FROM stem_content)=(SELECT count(*) FROM sections)
+            AND NOT EXISTS(
+                SELECT 1 FROM sections s
+                LEFT JOIN fts_docsize f ON f.id=s.id
+                LEFT JOIN stem_content t ON t.id=s.id
+                WHERE f.id IS NULL OR t.c0 IS NOT (s.heading || char(10) || s.body)
+            )",
+            (),
+        )
+        .await?;
+    Ok(rows.next().await?.unwrap().get::<i64>(0)? != 0)
 }
 
 #[derive(Default)]

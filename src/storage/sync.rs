@@ -161,7 +161,9 @@ impl Additions {
         {
             return Ok(false);
         }
-        Ok(certificate == catalog)
+        drop(row);
+        drop(rows);
+        Ok(certificate == catalog && super::integrity::lexical_coverage(db).await?)
     }
 }
 
