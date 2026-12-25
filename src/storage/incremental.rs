@@ -8,8 +8,9 @@ impl Store {
         let mut rows = self
             .db
             .query(
-                "SELECT t.value,p.value,(SELECT count(*) FROM block_order)
+                "SELECT t.value,p.value,(SELECT count(*) FROM block_order),v.value
              FROM projections t JOIN projections p ON p.key='replica-base-v1'
+             JOIN projections v ON v.key='validity'
              WHERE t.key='record-totals-v1' AND typeof(t.value)='blob' AND typeof(p.value)='blob'",
                 (),
             )
@@ -21,6 +22,12 @@ impl Store {
         if self.pair_lookup_identity()? != row.get::<Vec<u8>>(1)? {
             return Ok(None);
         }
+        // Decode once before choosing the incremental path, even if a
+        // stale coverage certificate survived damage to this projection.
+        let Some(validity) = decode_validity(&row, 3)? else {
+            return Ok(None);
+        };
+        self.validity = validity;
         let count = row.get::<i64>(2)? as usize;
         drop(rows);
         self.previous_fallbacks(count).await
@@ -78,7 +85,7 @@ impl Store {
             }
         }
         self.load_record_headers(targets).await?;
-        self.finish_header_load().await?;
+        self.finish_header_load();
         let mut blocks: Vec<_> = std::mem::take(&mut self.rows)
             .into_values()
             .map(|b| (None, b))

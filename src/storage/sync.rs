@@ -161,7 +161,7 @@ impl Additions {
              JOIN projections c ON c.key='record-read-v1'
              JOIN projections m ON m.key='block-model-v1' AND m.value=?
              JOIN projections h ON h.key='record-headers-v1'
-             JOIN projections v ON v.key='validity'
+             JOIN projections v ON v.key='validity' AND typeof(v.value)='blob'
              JOIN projections t ON t.key='record-totals-v1' AND t.value=s.value
              JOIN projections b ON b.key='basenames-v1' AND b.value=s.value
              WHERE s.key='structure' AND typeof(s.value)='blob' AND typeof(c.value)='blob' AND d.value=c.value",
@@ -1720,6 +1720,63 @@ mod schema_tests {
                 );
                 store.forget("b").await.unwrap();
                 store.integrity().await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_lifecycle_does_not_block_reconstruction() {
+        for damage in ["'bad'", "123", "1.5", "x'7b'", "x'5b5d'"] {
+            for mode in ["add", "rebuild", "replica"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("validity.db");
+                let r = Replica::open(&path).await.unwrap();
+                let original = item("a");
+                r.apply(&original, None).await.unwrap();
+                let envelope =
+                    serde_json::json!({"id":"child","parent":"a","body":"Updated."}).to_string();
+                r.apply(
+                    &Item {
+                        id: "child".into(),
+                        envelope_hash: Some(hash(envelope.as_bytes())),
+                        body_hash: Some(hash(b"Updated.")),
+                        envelope: Some(envelope),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+                r.finish().await.unwrap();
+                r.db.execute_batch(&format!("UPDATE projections SET value={damage} WHERE key='validity';
+                    INSERT OR REPLACE INTO projections SELECT 'replica-coverage-v1',value FROM projections WHERE key='record-read-v1';")).await.unwrap();
+                let mut store = Store::open(&path).await.unwrap();
+                match mode {
+                    "add" => store
+                        .add(item("new").validate(None).unwrap().unwrap())
+                        .await
+                        .unwrap(),
+                    "rebuild" => store.rebuild().await.unwrap(),
+                    _ => {
+                        r.apply(&item("new"), None).await.unwrap();
+                        r.finish().await.unwrap();
+                    }
+                }
+                store.integrity().await.unwrap();
+                assert_eq!(
+                    r.get("a", None).await.unwrap().unwrap().envelope,
+                    original.envelope
+                );
+                let mut rows =
+                    r.db.query(
+                        "SELECT eligible FROM record_read_index WHERE record='a'",
+                        (),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap() & 1,
+                    0
+                );
             }
         }
     }

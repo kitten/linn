@@ -613,6 +613,9 @@ Treat non-BLOB model, structure, catalog, total, basename, fallback, POS
 lookup and replica certificates as absent when deciding whether derived work
 can be reused. A populated store with an unverifiable model identity requires
 explicit rebuild or full replica reconstruction before serving queries.
+Full reconstruction reads original envelopes without decoding the outgoing
+validity projection. Before extending a publication, require decodable lifecycle
+state even with a matching coverage certificate. Otherwise reconstruct fully.
 Version 24 separates local forget's annotation reuse marker from replica
 coverage. Every annotation mutation invalidates that marker.
 Version 25 retires older POS and replica certificates. Matching historical

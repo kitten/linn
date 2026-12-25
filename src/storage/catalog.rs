@@ -476,9 +476,6 @@ impl Store {
             ids.push(row.get::<String>(0)?);
         }
         self.load_record_headers(ids).await?;
-        self.finish_header_load().await
-    }
-    pub(super) async fn finish_header_load(&mut self) -> Result<()> {
         let mut rows = self
             .db
             .query("SELECT value FROM projections WHERE key='validity'", ())
@@ -486,11 +483,14 @@ impl Store {
         if let Some(row) = rows.next().await? {
             self.validity = serde_json::from_slice(&row.get::<Vec<u8>>(0)?)?;
         }
+        self.finish_header_load();
+        Ok(())
+    }
+    pub(super) fn finish_header_load(&mut self) {
         for record in self.records.values_mut() {
             record.projected_eligible = None;
         }
         self.records_lazy = false;
-        Ok(())
     }
     pub(crate) async fn last_nonempty_record(
         &mut self,

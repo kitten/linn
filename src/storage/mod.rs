@@ -35,6 +35,16 @@ const VECTOR_BOUNDS: &str = "SELECT
     (SELECT o.id FROM block_order o CROSS JOIN vectors v ON v.id=o.physical ORDER BY o.id LIMIT 1),
     (SELECT o.id FROM block_order o CROSS JOIN vectors v ON v.id=o.physical ORDER BY o.id DESC LIMIT 1)";
 
+// Only full reconstruction may discard unreadable lifecycle state. A
+// forgotten witness can leave suppression that surviving records cannot prove.
+fn decode_validity(row: &libsql::Row, column: i32) -> Result<Option<Validity>> {
+    match row.get::<Vec<u8>>(column) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(libsql::Error::InvalidColumnType) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn unknown_reference(reference: &str) -> Error {
     match crate::error::display_record_id(reference.to_owned()) {
         Ok(shown) => Error::Invalid(format!("unknown reference: {shown}")),
@@ -2569,10 +2579,12 @@ impl Store {
             self.merge_originals(delta, old).await?;
             BTreeSet::new()
         } else {
-            self.materialize_records().await?;
+            // Complete any resident headers before comparing them. Validation
+            // loads every remaining original without reading outgoing validity.
             self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
                 .await?;
             let new = self.validate_rebuild_records().await?;
+            self.records_lazy = false;
             self.make_rows();
             new
         };
