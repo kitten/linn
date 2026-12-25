@@ -2369,9 +2369,6 @@ impl Store {
         self.rebuild().await
     }
     fn make_rows(&mut self) {
-        self.make_publication_rows(None);
-    }
-    fn make_publication_rows(&mut self, additions: Option<&sync::Additions>) {
         self.structure_lazy = false;
         self.rows.clear();
         self.sections.clear();
@@ -2382,13 +2379,7 @@ impl Store {
             for s in &sections {
                 for span in sections::block_spans(&r.body, s.span.clone(), 1400) {
                     let text = r.body[span.clone()].to_owned();
-                    // A replica writer never serves queries. Retained postings
-                    // need neither a second tokenizer pass nor in-memory words.
-                    let surface = if additions.is_some_and(|delta| !delta.ids.contains(&r.id)) {
-                        Vec::new()
-                    } else {
-                        query::surface(&format!("{} {}", s.heading, text))
-                    };
+                    let surface = query::surface(&format!("{} {}", s.heading, text));
                     self.rows.insert(
                         id,
                         Block {
@@ -2495,6 +2486,9 @@ impl Store {
             None
         };
         drop(stage);
+        // Recomputing validity from originals can revive a forgotten target.
+        // Its retained postings, eligibility and expiry totals must change together.
+        let additions = additions.filter(|_| prior.is_some());
         let stage = crate::diagnostics::sync::start("index_originals");
         let new = if let (Some(delta), Some(old)) = (additions, prior.as_mut()) {
             self.merge_originals(delta, old).await?;
@@ -2504,7 +2498,7 @@ impl Store {
             self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
                 .await?;
             let new = self.validate_rebuild_records().await?;
-            self.make_publication_rows(additions);
+            self.make_rows();
             new
         };
         drop(stage);
@@ -2651,7 +2645,7 @@ impl Store {
         }
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_pos");
-        self.publish_pos_with(Some(annotations), additions.is_some(), incremental)
+        self.publish_pos_with(Some(annotations), incremental)
             .await?;
         drop(stage);
         let stage = crate::diagnostics::sync::start("index_catalog");

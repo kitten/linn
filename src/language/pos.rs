@@ -404,7 +404,7 @@ impl Store {
         self.prepare_pos().await.map(|_| ())
     }
     async fn prepare_pos(&mut self) -> Result<usize> {
-        self.publish_pos_with(None, false, false).await
+        self.publish_pos_with(None, false).await
     }
 
     // @ref LLP 0001#pos-publication
@@ -487,7 +487,6 @@ impl Store {
     pub(crate) async fn publish_pos_with(
         &mut self,
         mut saved: Option<std::collections::HashMap<usize, Vec<u8>>>,
-        retained: bool,
         incremental: bool,
     ) -> Result<usize> {
         if !incremental {
@@ -543,7 +542,7 @@ impl Store {
                             *start == row.start + base && *end == row.start + base + unit.len()
                         })
                 {
-                    if saved.is_some() && !retained {
+                    if saved.is_some() && !incremental {
                         prepared.push((row.id, row.record.clone(), row.hash.clone(), data));
                     }
                     reused += 1;

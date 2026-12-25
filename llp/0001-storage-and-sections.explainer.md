@@ -978,6 +978,9 @@ secure-delete segments before commit. Gaps, erasure, legacy recovery,
 incompatible markers and explicit rebuild take the full construction path.
 Preserve first-occurrence surface order, lifecycle eligibility (including
 earlier targets), expiry totals, trees, links and global fallback projections.
+If the base is unavailable, reconstruct all derived rows together. Recomputing
+validity from originals can revive a target after local erasure even when
+physical keys remain dense. Recompute its trees, catalog and expiry totals too.
 With a certified base, read retained block keys, owners and offsets. Parse only
 inserted originals. Load old link sources by the partial index to resolve
 new targets and probe IDs and indexed source paths for new links. Merge prior surface counts and first-block order with new surface

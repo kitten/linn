@@ -1060,6 +1060,37 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn missing_base_rebuilds_lifecycle_and_trees_together() {
+        for relationship in [
+            serde_json::json!({"parent":"target"}),
+            serde_json::json!({"close":{"target":"target","reason":"correct"}}),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lifecycle.db");
+            let mut last = relationship;
+            last["id"] = "zzz".into();
+            last["body"] = "Replacement content.".into();
+            let records = [serde_json::json!({"id":"target","body":"# Poster\nCopperplate engraving in the old orchard."}), last]
+                .into_iter().map(|r| serde_json::from_value(r).unwrap()).collect();
+            let mut store = Store::build(&path, records).await.unwrap();
+            store.forget("zzz").await.unwrap();
+            // Dense physical IDs alone cannot establish a reusable lifecycle projection.
+            store.db.execute_batch("DELETE FROM projections WHERE key='replica-base-v1';
+                INSERT OR REPLACE INTO projections SELECT 'replica-coverage-v1',value FROM projections WHERE key='record-read-v1'").await.unwrap();
+            drop(store);
+            let replica = Replica::open(&path).await.unwrap();
+            for id in ["other", "third"] {
+                replica.apply(&item(id), None).await.unwrap();
+                replica.finish().await.unwrap();
+                let mut rows = replica.db.query("SELECT eligible,(SELECT count(*) FROM ordered_tree_rows r JOIN ordered_trees t ON t.kind=r.kind AND t.id=r.tree WHERE t.record='target') FROM record_read_index WHERE record='target'", ()).await.unwrap();
+                let row = rows.next().await.unwrap().unwrap();
+                assert_eq!(row.get::<i64>(0).unwrap(), 3);
+                assert!(row.get::<i64>(1).unwrap() > 0);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn replica_reuse_rejects_gaps_stale_generations_and_incomplete_vectors() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("guards.db");
