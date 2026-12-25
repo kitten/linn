@@ -419,7 +419,12 @@ algorithm's derived vectors, not author terms, new hints or another model.
 matrix in row-major little-endian float32 chunks of at most 16,384 rows (32 MiB
 at 512 dimensions), below SQLite's per-value size limit. Metadata holds form
 fields, proposal strings, or sentence block ids and dictionary ordinals; vectors never become excerpts.
-Validate dimensions and metadata counts before use. Empty arrays are valid.
+The fallback_order row maps each physical row to its canonical destination.
+An empty blob represents identity order. Validate the complete permutation,
+dimensions and metadata counts before use. Empty arrays are valid. On additions
+retain whole chunks whose rows still occur bit for bit, respecting multiplicity.
+Append unmatched rows and repack chunks containing obsolete rows. Restore the
+exact canonical matrix before any scoring, expansion or numerical operation.
 
 Sentence storage keeps one row per bit-identical vector, in first-occurrence
 order, plus an ordinal for every original sentence. Equality includes all float32
@@ -534,6 +539,10 @@ removes the erased mapping. Rebuild regenerates identity order.
 Version 14 indexes IDs of Markdown link sources and invalidates the replica
 reuse marker on annotation and fallback writes. Existing stores establish that
 marker at their next successful full publication.
+Version 15 maps physical navigation trees and their physical members to canonical
+order, converting existing canonical members through the block order index.
+Version 16 gives packed fallback arrays an explicit row permutation, initially
+identity. Deleting the manifest also clears its permutation.
 The legacy `metadata.version` identifies the original format,
 not migration progress.
 

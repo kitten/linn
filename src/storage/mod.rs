@@ -5,6 +5,7 @@ mod incremental;
 pub mod listing;
 pub mod mesh;
 mod migrations;
+mod packed;
 mod publication;
 pub(crate) use publication::{LiveLinks, ReadBarrier, read_barrier};
 pub mod record;
@@ -687,29 +688,7 @@ impl Store {
         kind: &str,
         rows: usize,
     ) -> Result<crate::retrieval::similarity::Matrix> {
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(
-                rows.checked_mul(512)
-                    .ok_or_else(|| Error::Invalid("oversized numerical projection".into()))?,
-            )
-            .map_err(|e| Error::Invalid(format!("numerical projection allocation: {e}")))?;
-        let mut result = self
-            .db
-            .query(
-                "SELECT data FROM fallback_vectors WHERE kind=? ORDER BY part",
-                [kind],
-            )
-            .await?;
-        while let Some(row) = result.next().await? {
-            let bytes = row.get::<Vec<u8>>(0)?;
-            if bytes.len() % 4 != 0 {
-                return Err(Error::Invalid("invalid numerical projection bytes".into()));
-            }
-            crate::retrieval::similarity::append_le_f32(&mut values, &bytes);
-        }
-        crate::retrieval::similarity::Matrix::from_values(values, rows)
-            .ok_or_else(|| Error::Invalid("invalid numerical projection matrix".into()))
+        packed::read(&self.db, kind, rows).await
     }
     pub(crate) async fn fallback_artifacts_ready(&self) -> Result<bool> {
         let mut result=self.db.query("SELECT count(*) FROM fallback_artifacts WHERE generation=? AND model=? AND kind IN ('forms','beam',?)",params![self.structure_stamp.clone(),crate::language::embedding::ARTIFACT_MODEL,crate::retrieval::fallback::SENTENCE_DICTIONARY]).await?;
@@ -744,9 +723,6 @@ impl Store {
         let manifest = tx
             .prepare("INSERT OR REPLACE INTO fallback_artifacts VALUES(?,?,?,?,?)")
             .await?;
-        let chunk = tx
-            .prepare("INSERT INTO fallback_vectors VALUES(?,?,?)")
-            .await?;
         for (kind, metadata, matrix) in artifacts {
             if *kind == crate::retrieval::fallback::SENTENCE_DICTIONARY {
                 tx.execute("DELETE FROM fallback_vectors WHERE kind='sentences'", ())
@@ -754,8 +730,6 @@ impl Store {
                 tx.execute("DELETE FROM fallback_artifacts WHERE kind='sentences'", ())
                     .await?;
             }
-            tx.execute("DELETE FROM fallback_vectors WHERE kind=?", [*kind])
-                .await?;
             manifest
                 .execute(params![
                     *kind,
@@ -766,11 +740,7 @@ impl Store {
                 ])
                 .await?;
             manifest.reset();
-            for (part, values) in matrix.chunks().enumerate() {
-                let bytes: Vec<_> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-                chunk.execute(params![*kind, part as i64, bytes]).await?;
-                chunk.reset();
-            }
+            packed::write(&tx, kind, matrix).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -977,9 +947,9 @@ impl Store {
             }
         } else {
             tx.execute_batch("DELETE FROM nav_block_words; DELETE FROM nav_section_words; DELETE FROM nav_sections; DELETE FROM nav_blocks; DELETE FROM nav_lexemes; DELETE FROM nav_surface; DELETE FROM nav_links;").await?;
+            tx.execute_batch("DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;")
+                .await?;
         }
-        tx.execute_batch("DELETE FROM fallback_vectors; DELETE FROM fallback_artifacts;")
-            .await?;
         let mut lexemes: HashMap<&str, i64> =
             previous.iter().map(|(id, s)| (s.as_str(), *id)).collect();
         let existing = previous.len() as i64;

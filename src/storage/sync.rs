@@ -771,7 +771,6 @@ mod schema_tests {
                 "SELECT emb FROM section_means ORDER BY ordinal",
                 "SELECT data FROM ordered_pos ORDER BY block",
                 "SELECT metadata FROM fallback_artifacts ORDER BY kind",
-                "SELECT data FROM fallback_vectors ORDER BY kind,part",
                 "SELECT data FROM ordered_sections ORDER BY id",
                 "SELECT CAST(json_array(n.surface,s.df,s.ord) AS BLOB) FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
                 "SELECT CAST(json_array(n.surface,w.block) AS BLOB) FROM ordered_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.block",
@@ -783,6 +782,20 @@ mod schema_tests {
                 let mut rows = store.db.query(sql, ()).await.unwrap();
                 while let Some(row) = rows.next().await.unwrap() {
                     bytes.push(row.get(0).unwrap());
+                }
+            }
+            for kind in [
+                "forms",
+                "beam",
+                crate::retrieval::fallback::SENTENCE_DICTIONARY,
+            ] {
+                let (_, matrix) = store
+                    .fallback_artifact::<serde_json::Value>(kind)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                for chunk in matrix.chunks() {
+                    bytes.push(bytemuck::cast_slice(chunk).to_vec());
                 }
             }
             let mut pages = Vec::new();
@@ -823,6 +836,9 @@ mod schema_tests {
                      CREATE TEMP TRIGGER stable_member BEFORE DELETE ON main.nav_tree_rows
                      WHEN EXISTS(SELECT 1 FROM nav_blocks WHERE id=old.block AND record='d')
                      BEGIN SELECT RAISE(ABORT,'stable tree member'); END;
+                     CREATE TEMP TRIGGER stable_chunk BEFORE DELETE ON main.fallback_vectors
+                     WHEN old.kind IN ('forms','sentences-dictionary-v1')
+                     BEGIN SELECT RAISE(ABORT,'retained vector chunk'); END;
                      CREATE TEMP TRIGGER stable_nav BEFORE DELETE ON main.nav_blocks
                      BEGIN SELECT RAISE(ABORT,'stable navigation'); END;
                      CREATE TEMP TRIGGER stable_catalog BEFORE DELETE ON main.record_read_index
@@ -861,7 +877,7 @@ mod schema_tests {
             replica
                 .db
                 .execute_batch(
-                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_generation; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_tree; DROP TRIGGER IF EXISTS stable_member; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
+                    "DROP TRIGGER IF EXISTS stable_section; DROP TRIGGER IF EXISTS stable_pos; DROP TRIGGER IF EXISTS stable_generation; DROP TRIGGER IF EXISTS stable_headers; DROP TRIGGER IF EXISTS stable_tree; DROP TRIGGER IF EXISTS stable_member; DROP TRIGGER IF EXISTS stable_chunk; DROP TRIGGER IF EXISTS stable_nav; DROP TRIGGER IF EXISTS stable_catalog; DROP TRIGGER IF EXISTS stable_surface; DROP TRIGGER IF EXISTS stable_links;",
                 )
                 .await
                 .unwrap();
