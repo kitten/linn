@@ -528,7 +528,7 @@ impl Store {
             timing.mark("section-ids-read-map");
         }
         timing.mark("vectors-deferred");
-        st.statistics_timed(&mut timing).await?;
+        st.statistics_timed(&mut timing, 0).await?;
         if projected {
             snapshot.rollback().await?;
             if st.structure_stamp == structure_version() {
@@ -551,7 +551,7 @@ impl Store {
                 st.structure_stamp = stamp;
             }
         } else {
-            st.navigation_timed(&mut timing);
+            st.navigation_timed(&mut timing, None);
             snapshot.rollback().await?;
             st.persist_structure(None).await?;
             st.publish_pos().await?;
@@ -2335,6 +2335,9 @@ impl Store {
         self.rebuild().await
     }
     fn make_rows(&mut self) {
+        self.make_publication_rows(None);
+    }
+    fn make_publication_rows(&mut self, additions: Option<&sync::Additions>) {
         self.structure_lazy = false;
         self.rows.clear();
         self.sections.clear();
@@ -2345,8 +2348,13 @@ impl Store {
             for s in &sections {
                 for span in sections::block_spans(&r.body, s.span.clone(), 1400) {
                     let text = r.body[span.clone()].to_owned();
-                    let blob = format!("{} {}", s.heading, text);
-                    let surface = query::surface(&blob);
+                    // A replica writer never serves queries. Retained postings
+                    // need neither a second tokenizer pass nor in-memory words.
+                    let surface = if additions.is_some_and(|delta| r.id.as_str() < delta.first()) {
+                        Vec::new()
+                    } else {
+                        query::surface(&format!("{} {}", s.heading, text))
+                    };
                     self.rows.insert(
                         id,
                         Block {
@@ -2450,7 +2458,7 @@ impl Store {
         self.load_records(self.records.keys().cloned().collect::<Vec<_>>())
             .await?;
         let new = self.validate_rebuild_records().await?;
-        self.make_rows();
+        self.make_publication_rows(additions);
         self.block_count = self.rows.len();
         self.validity = Validity::project(&self.records.values().cloned().collect::<Vec<_>>());
         self.vectors.clear();
@@ -2588,8 +2596,9 @@ impl Store {
         self.confidences.clear();
         self.form_cache = None;
         self.beam_cache = None;
-        self.statistics().await?;
-        self.navigation();
+        self.statistics_timed(&mut StartupTiming::new(), stable)
+            .await?;
+        self.navigation_timed(&mut StartupTiming::new(), additions);
         self.persist_structure(additions).await?;
         self.prepare_fallback_artifacts().await?;
         self.publish_pos_with(Some(annotations), stable).await?;
@@ -2597,9 +2606,9 @@ impl Store {
         self.complete_publication().await
     }
     async fn statistics(&mut self) -> Result<()> {
-        self.statistics_timed(&mut StartupTiming::new()).await
+        self.statistics_timed(&mut StartupTiming::new(), 0).await
     }
-    async fn statistics_timed(&mut self, timing: &mut StartupTiming) -> Result<()> {
+    async fn statistics_timed(&mut self, timing: &mut StartupTiming, stable: usize) -> Result<()> {
         self.memo_query = None;
         self.porter_cache.clear();
         self.porter_probes.clear();
@@ -2635,8 +2644,29 @@ impl Store {
             }
         }
         timing.mark("fts-column-lengths");
+        if stable != 0 {
+            // Filtering by first occurrence preserves the relative order of
+            // terms seen in the prefix. Count only their unshifted postings.
+            let mut rows = self
+                .db
+                .query(
+                    "SELECT n.surface,(SELECT count(*) FROM nav_block_words w
+                   WHERE w.word=s.word AND w.block<=?1)
+                 FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
+                    [stable as i64],
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let count = row.get::<i64>(1)? as usize;
+                if count > 0 {
+                    let word: String = row.get(0)?;
+                    self.word_order.push(word.clone());
+                    self.df.insert(word, count);
+                }
+            }
+        }
         if !self.structure_lazy {
-            for b in self.rows.values() {
+            for b in self.rows.values().skip(stable) {
                 let mut seen = HashSet::new();
                 for w in query::surface(&format!("{} {}", b.heading, b.text)) {
                     if seen.insert(w.clone()) {
@@ -2905,13 +2935,14 @@ impl Store {
         }
     }
     // @ref LLP 0001#derived-lookups
-    fn rebuild_lookups(&mut self) {
+    fn rebuild_lookups(&mut self, additions: Option<&sync::Additions>) {
         self.lookups.clear();
         self.indexes = Indexes::default();
         for (rid, sections) in &self.sections {
             let record = &self.records[rid];
             let tokens = sections
                 .iter()
+                .filter(|_| additions.is_none_or(|delta| rid.as_str() >= delta.first()))
                 .map(|s| {
                     let own: HashSet<_> =
                         query::surface(&format!("{} {}", s.heading, &record.body[s.span.clone()]))
@@ -2963,6 +2994,9 @@ impl Store {
                 self.indexes
                     .sections
                     .insert(id, (rid.clone(), section.ordinal));
+                if additions.is_some_and(|delta| rid.as_str() < delta.first()) {
+                    continue;
+                }
                 let tokens = &lookup.sections[&section.ordinal];
                 for word in &tokens.own {
                     self.indexes.own.entry(word.clone()).or_default().push(id);
@@ -3017,10 +3051,14 @@ impl Store {
             .collect()
     }
     fn navigation(&mut self) {
-        self.navigation_timed(&mut StartupTiming::new());
+        self.navigation_timed(&mut StartupTiming::new(), None);
     }
-    fn navigation_timed(&mut self, timing: &mut StartupTiming) {
-        self.rebuild_lookups();
+    fn navigation_timed(
+        &mut self,
+        timing: &mut StartupTiming,
+        additions: Option<&sync::Additions>,
+    ) {
+        self.rebuild_lookups(additions);
         timing.mark("derived-postings-tokenize");
         self.direct.clear();
         self.deep.clear();

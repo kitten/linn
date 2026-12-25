@@ -910,8 +910,11 @@ and exact block text, then publish in canonical order. Optimize secure-delete
 segments before commit. Gaps, erasure, legacy recovery, incompatible markers
 and explicit rebuild take the full block construction path.
 On pure additions retain existing headers, basenames, per-record totals,
-lexeme join keys and unshifted block and section postings. Recompute surface
-order and counts, lifecycle eligibility (including earlier targets), expiry
+lexeme join keys and unshifted block and section postings. Derive prefix
+surface counts from those postings in the prior first-occurrence order,
+omitting terms absent from the prefix. Scan the suffix in block order to
+extend that dictionary. Recompute lifecycle eligibility (including earlier
+targets), expiry
 totals, trees, links and global fallback projections against the new corpus.
 Fallback and section-mean publications independently check the same model identity
 and the structural generation. Changing the model therefore requires a rebuild,

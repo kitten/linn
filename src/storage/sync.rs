@@ -759,6 +759,10 @@ mod schema_tests {
                 "SELECT metadata FROM fallback_artifacts ORDER BY kind",
                 "SELECT data FROM fallback_vectors ORDER BY kind,part",
                 "SELECT data FROM nav_sections ORDER BY id",
+                "SELECT CAST(json_array(n.surface,s.df,s.ord) AS BLOB) FROM nav_surface s JOIN nav_lexemes n ON n.id=s.word ORDER BY s.ord",
+                "SELECT CAST(json_array(n.surface,w.block) AS BLOB) FROM nav_block_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.block",
+                "SELECT CAST(json_array(n.surface,w.section,w.flags) AS BLOB) FROM nav_section_words w JOIN nav_lexemes n ON n.id=w.word ORDER BY n.surface,w.section",
+                "SELECT CAST(json_array(kind,tree,block) AS BLOB) FROM nav_tree_rows ORDER BY kind,tree,block",
                 "SELECT CAST(json_array(record,ordinal,eligible,expires) AS BLOB) FROM record_read_index ORDER BY ordinal",
                 "SELECT CAST(json_array(expires,blocks,length) AS BLOB) FROM record_expiry_totals ORDER BY expires",
             ] {
@@ -799,6 +803,15 @@ mod schema_tests {
                     )
                     .await
                     .unwrap();
+            }
+            if id == "c" {
+                let mut inserted = item("cc");
+                let body = "Éclair heading words about CacheKey02. More words about storage here.";
+                let envelope = serde_json::json!({"id":"cc","body":body}).to_string();
+                inserted.envelope_hash = Some(hash(envelope.as_bytes()));
+                inserted.body_hash = Some(hash(body.as_bytes()));
+                inserted.envelope = Some(envelope);
+                assert!(replica.apply(&inserted, None).await.unwrap());
             }
             let change = if id == "d" {
                 Item {
