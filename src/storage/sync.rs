@@ -1120,6 +1120,56 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn partial_index_damage_is_detected_and_rebuild_restores_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.db");
+        let records = [
+            (
+                "a",
+                "# Orchard\nExceptional orange tulips.\n## Tulips\nExceptional blooms.",
+            ),
+            ("b", "No relevant content."),
+        ]
+        .into_iter()
+        .map(|(id, body)| serde_json::from_value(serde_json::json!({"id":id,"body":body})).unwrap())
+        .collect();
+        let store = Store::build(&path, records).await.unwrap();
+        store.integrity().await.unwrap();
+        for damage in [
+            "DELETE FROM nav_blocks WHERE id=1",
+            "UPDATE nav_blocks SET record='b' WHERE id=1",
+            "UPDATE nav_blocks SET start=10000 WHERE id=1",
+            "DELETE FROM nav_tree_rows WHERE block=2 AND tree=0",
+            "UPDATE nav_section_words SET flags=0 WHERE section=0",
+            "UPDATE nav_sections SET data=x'00' WHERE id=0",
+            "UPDATE record_read_index SET eligible=1 WHERE record='a'",
+            "UPDATE record_read_index SET ordinal=20 WHERE record='a'",
+            "UPDATE record_index_totals SET length=length+1 WHERE record='a'",
+            "UPDATE record_headers SET data=CAST(json_set(CAST(data AS TEXT),'$.label','changed') AS BLOB) WHERE record='a'",
+            "DELETE FROM sync_sizes WHERE id='a'",
+            "DELETE FROM nav_block_words WHERE block=2 AND word IN (SELECT word FROM nav_block_words WHERE block=1)",
+            "UPDATE nav_surface SET df=99",
+            "UPDATE nav_lexemes SET norm='wrong'",
+            "UPDATE projections SET value=CAST('{\"closed\":[\"future\"],\"superseded\":[]}' AS BLOB) WHERE key='validity'",
+        ] {
+            let tx = store.publication_transaction().await.unwrap();
+            assert!(tx.execute(damage, ()).await.unwrap() > 0, "{damage}");
+            assert!(
+                matches!(store.integrity().await, Err(Error::Invalid(_))),
+                "{damage}"
+            );
+            tx.rollback().await.unwrap();
+        }
+        store
+            .db
+            .execute("DELETE FROM nav_tree_rows WHERE block=2 AND tree=0", ())
+            .await
+            .unwrap();
+        Replica::open(&path).await.unwrap().rebuild().await.unwrap();
+        Store::open(&path).await.unwrap().integrity().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn nul_ids_are_rejected_and_sql_text_is_never_truncated() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nul.db");

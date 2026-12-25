@@ -15,9 +15,15 @@ impl Store {
         }
         drop(rows);
         let mut navigation = Navigation::default();
+        let mut audit = Audit::open(&snapshot).await?;
+        let mut expected = Validity::default();
         let mut rows = snapshot
             .query(
-                "SELECT id,body,body_hash,envelope,envelope_hash FROM records ORDER BY id",
+                "SELECT r.id,r.body,r.body_hash,r.envelope,r.envelope_hash,h.data,h.body_nonblank,
+                    i.ordinal,i.eligible,i.expires,t.blocks,t.length
+                 FROM records r LEFT JOIN record_headers h ON h.record=r.id
+                 LEFT JOIN record_read_index i ON i.record=r.id
+                 LEFT JOIN record_index_totals t ON t.record=r.id ORDER BY r.id",
                 (),
             )
             .await?;
@@ -33,6 +39,8 @@ impl Store {
             {
                 return Err(Error::Invalid(format!("original record integrity: {id}")));
             }
+            expected.extend([&record]);
+            audit.record(&record, &row, navigation.ids.len()).await?;
             navigation.add(&record);
         }
         drop(rows);
@@ -48,8 +56,7 @@ impl Store {
                 "SELECT (SELECT count(*) FROM record_headers)!=(SELECT count(*) FROM records)
              OR EXISTS(SELECT 1 FROM records r LEFT JOIN record_headers h ON h.record=r.id
                 WHERE h.record IS NULL OR h.body_hash IS NOT r.body_hash
-                   OR h.body_bytes IS NOT length(r.body) OR h.data IS NULL
-                   OR json_extract(CAST(h.data AS TEXT),'$.id') IS NOT r.id)",
+                   OR h.body_bytes IS NOT length(r.body))",
                 (),
             )
             .await?;
@@ -83,23 +90,23 @@ impl Store {
             return Err(Error::Invalid("canonical index order mismatch".into()));
         }
         drop(rows);
-        // Each eligible block belongs to both trees rooted at its own path.
-        let mut rows = snapshot.query(
-            "SELECT EXISTS(SELECT 1 FROM sections s JOIN record_read_index i ON i.record=s.record
-               WHERE (i.eligible & 2)!=0 AND (
-                 NOT EXISTS(SELECT 1 FROM nav_tree_rows WHERE block=s.id AND kind=0)
-                 OR NOT EXISTS(SELECT 1 FROM nav_tree_rows WHERE block=s.id AND kind=1)))
-             OR EXISTS(SELECT 1 FROM nav_tree_rows r
+        // Check physical ownership as well as the canonical memberships below.
+        let mut rows = snapshot
+            .query(
+                "SELECT EXISTS(SELECT 1 FROM nav_tree_rows r
                LEFT JOIN nav_trees t ON t.kind=r.kind AND t.id=r.tree
                LEFT JOIN sections s ON s.id=r.block
                WHERE t.record IS NULL OR t.record IS NOT s.record)
              OR EXISTS(SELECT 1 FROM nav_trees t WHERE NOT EXISTS(
-               SELECT 1 FROM nav_tree_rows r WHERE r.kind=t.kind AND r.tree=t.id))",()
-        ).await?;
+               SELECT 1 FROM nav_tree_rows r WHERE r.kind=t.kind AND r.tree=t.id))",
+                (),
+            )
+            .await?;
         if rows.next().await?.unwrap().get::<i64>(0)? != 0 {
             return Err(Error::Invalid("tree membership coverage mismatch".into()));
         }
         drop(rows);
+        audit.finish(&snapshot, &expected).await?;
         navigation.check(&snapshot).await?;
         check_catalog(&snapshot).await?;
         sync::check_inventory(&snapshot).await?;
@@ -131,8 +138,6 @@ struct Navigation {
     by_path: HashMap<String, Vec<String>>,
     basenames: HashSet<(String, String)>,
     links: Vec<(String, Vec<String>, HashSet<String>)>,
-    sections: usize,
-    postings: usize,
 }
 impl Navigation {
     fn add(&mut self, record: &Record) {
@@ -150,11 +155,6 @@ impl Navigation {
         let (ids, paths) = link_destinations(record);
         if !ids.is_empty() {
             self.links.push((record.id.clone(), ids, paths));
-        }
-        for section in sections::parse_sections(&record.body) {
-            let tokens = SectionTokens::new(record, &section);
-            self.sections += 1;
-            self.postings += tokens.own.union(&tokens.extra).count();
         }
     }
     async fn check(mut self, db: &Connection) -> Result<()> {
@@ -185,15 +185,224 @@ impl Navigation {
                 return Err(Error::Invalid("missing navigation reference".into()));
             }
         }
-        let mut rows=db.query("SELECT (SELECT count(*) FROM nav_sections),
-            (SELECT count(*) FROM nav_section_words w JOIN nav_sections n ON n.id=w.section JOIN nav_lexemes l ON l.id=w.word),
-            (SELECT count(*) FROM nav_section_words)",()).await?;
-        let row = rows.next().await?.unwrap();
-        if row.get::<i64>(0)? != self.sections as i64
-            || row.get::<i64>(1)? != self.postings as i64
-            || row.get::<i64>(2)? != self.postings as i64
+        Ok(())
+    }
+}
+
+// Merge ordered scans against the immutable originals. Only the dictionary
+// and the current record's paths need to survive between blocks.
+struct Audit {
+    validity: Validity,
+    blocks: libsql::Rows,
+    sections: libsql::Rows,
+    words: libsql::Rows,
+    flags: libsql::Rows,
+    members: libsql::Rows,
+    surfaces: HashMap<String, (usize, usize)>,
+    next_tree: i64,
+}
+
+fn mismatch(index: &str) -> Error {
+    Error::Invalid(format!("{index} coverage mismatch"))
+}
+
+impl Audit {
+    async fn open(db: &Connection) -> Result<Self> {
+        let mut rows = db
+            .query("SELECT value FROM projections WHERE key='validity'", ())
+            .await?;
+        let validity = match rows.next().await? {
+            Some(row) => serde_json::from_slice(&row.get::<Vec<u8>>(0)?)
+                .map_err(|_| mismatch("lifecycle"))?,
+            None => Validity::default(),
+        };
+        Ok(Self {
+            validity,
+            blocks:db.query("SELECT s.id,s.record,s.start,s.end,s.heading,s.body,s.parts,b.ordinal,b.heading,b.path,d.sz
+                FROM sections s JOIN nav_blocks b ON b.id=s.id AND b.record=s.record AND b.start=s.start AND b.end=s.end
+                JOIN fts_docsize d ON d.id=s.id ORDER BY s.record,s.start,s.id",()).await?,
+            sections:db.query("SELECT id,record,ordinal,data,own_nonempty FROM nav_sections ORDER BY record,ordinal",()).await?,
+            words:db.query("SELECT w.block,n.surface FROM nav_block_words w LEFT JOIN nav_lexemes n ON n.id=w.word
+                LEFT JOIN sections s ON s.id=w.block ORDER BY s.record,s.start,s.id",()).await?,
+            flags:db.query("SELECT w.section,n.surface,w.flags FROM nav_section_words w LEFT JOIN nav_lexemes n ON n.id=w.word
+                LEFT JOIN nav_sections s ON s.id=w.section ORDER BY s.record,s.ordinal",()).await?,
+            members:db.query("SELECT r.block,r.kind,o.id FROM nav_tree_rows r
+                LEFT JOIN tree_order o ON o.kind=r.kind AND o.physical=r.tree
+                LEFT JOIN sections s ON s.id=r.block ORDER BY s.record,s.start,s.id",()).await?,
+            surfaces:HashMap::new(),next_tree:0,
+        })
+    }
+
+    async fn record(&mut self, r: &Record, row: &libsql::Row, ordinal: usize) -> Result<()> {
+        let eligible = self.validity.eligible(r, "");
+        let trees = eligible && r.body_nonblank();
+        let mut header = r.clone();
+        header.body.clear();
+        if row.get::<Option<Vec<u8>>>(5)? != Some(serde_json::to_vec(&header)?)
+            || row.get::<i64>(6)? != i64::from(r.body_nonblank())
+            || row.get::<Option<i64>>(7)? != Some(ordinal as i64)
+            || row.get::<i64>(8)? != i64::from(eligible) + 2 * i64::from(trees)
+            || row.get::<String>(9)? != r.stale_after.as_deref().unwrap_or("")
         {
-            return Err(Error::Invalid("section posting coverage mismatch".into()));
+            return Err(mismatch("record header or eligibility"));
+        }
+        let sections = sections::parse_sections(&r.body);
+        let mut paths = HashMap::new();
+        if trees {
+            for s in &sections {
+                if !s.span.is_empty() && !paths.contains_key(&s.path[..]) {
+                    paths.insert(&s.path[..], self.next_tree);
+                    self.next_tree += 1;
+                }
+            }
+        }
+        let mut count = 0;
+        let mut length = 0;
+        for s in &sections {
+            self.section(r, s).await?;
+            for span in sections::block_spans(&r.body, s.span.clone(), 1400) {
+                let b = self.blocks.next().await?.ok_or_else(|| mismatch("block"))?;
+                let id = b.get::<i64>(0)?;
+                let text = &r.body[span.clone()];
+                let heading = if span.start == s.span.start {
+                    s.heading.as_str()
+                } else {
+                    ""
+                };
+                if b.get::<String>(1)? != r.id
+                    || b.get::<i64>(2)? != span.start as i64
+                    || b.get::<i64>(3)? != span.end as i64
+                    || b.get::<String>(4)? != heading
+                    || b.get::<String>(5)? != text
+                    || b.get::<String>(6)? != sections::pieces(text)
+                    || b.get::<i64>(7)? != s.ordinal as i64
+                    || b.get::<String>(8)? != s.heading
+                    || b.get::<Vec<u8>>(9)? != serde_json::to_vec(&s.path)?
+                {
+                    return Err(mismatch("block metadata"));
+                }
+                count += 1;
+                length += column_lengths(&b.get::<Vec<u8>>(10)?)?;
+                let mut words = HashSet::new();
+                for word in query::surface(&format!("{} {}", s.heading, text)) {
+                    if words.insert(word.clone()) {
+                        let next = self.surfaces.len();
+                        self.surfaces.entry(word).or_insert((next, 0)).1 += 1;
+                    }
+                }
+                while !words.is_empty() {
+                    let w = self
+                        .words
+                        .next()
+                        .await?
+                        .ok_or_else(|| mismatch("block posting"))?;
+                    if w.get::<i64>(0)? != id || !words.remove(&w.get::<String>(1)?) {
+                        return Err(mismatch("block posting"));
+                    }
+                }
+                let mut members = HashSet::new();
+                for depth in 0..=s.path.len() {
+                    if let Some(&tree) = paths.get(&s.path[..depth]) {
+                        members.insert((1i64, tree));
+                        if depth + 1 >= s.path.len() {
+                            members.insert((0, tree));
+                        }
+                    }
+                }
+                while !members.is_empty() {
+                    let m = self
+                        .members
+                        .next()
+                        .await?
+                        .ok_or_else(|| mismatch("tree membership"))?;
+                    if m.get::<i64>(0)? != id || !members.remove(&(m.get(1)?, m.get(2)?)) {
+                        return Err(mismatch("tree membership"));
+                    }
+                }
+            }
+        }
+        if row.get::<Option<i64>>(10)? != Some(count) || row.get::<i64>(11)? != length as i64 {
+            return Err(mismatch("record totals"));
+        }
+        Ok(())
+    }
+
+    async fn section(&mut self, r: &Record, s: &Section) -> Result<()> {
+        let row = self
+            .sections
+            .next()
+            .await?
+            .ok_or_else(|| mismatch("section"))?;
+        let id = row.get::<i64>(0)?;
+        let mut tokens = SectionTokens::new(r, s);
+        if row.get::<String>(1)? != r.id
+            || row.get::<i64>(2)? != s.ordinal as i64
+            || row.get::<Vec<u8>>(3)? != serde_json::to_vec(s)?
+            || row.get::<i64>(4)? != i64::from(tokens.own_nonempty)
+        {
+            return Err(mismatch("section metadata"));
+        }
+        while !tokens.own.is_empty() || !tokens.extra.is_empty() {
+            let w = self
+                .flags
+                .next()
+                .await?
+                .ok_or_else(|| mismatch("section posting"))?;
+            let word = w.get::<String>(1)?;
+            let flags =
+                i64::from(tokens.own.remove(&word)) + 2 * i64::from(tokens.extra.remove(&word));
+            if w.get::<i64>(0)? != id || flags == 0 || w.get::<i64>(2)? != flags {
+                return Err(mismatch("section posting"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn finish(mut self, db: &Connection, expected: &Validity) -> Result<()> {
+        for mut rows in [
+            self.blocks,
+            self.sections,
+            self.words,
+            self.flags,
+            self.members,
+        ] {
+            if rows.next().await?.is_some() {
+                return Err(mismatch("extra navigation row"));
+            }
+        }
+        let mut rows = db
+            .query(
+                "SELECT EXISTS(SELECT 1 FROM tombstones),
+           (SELECT count(*) FROM sections)!=(SELECT count(*) FROM nav_blocks),
+           EXISTS(SELECT 1 FROM projections WHERE key='validity'),EXISTS(SELECT 1 FROM records)",
+                (),
+            )
+            .await?;
+        let row = rows.next().await?.unwrap();
+        if row.get::<i64>(1)? != 0 {
+            return Err(mismatch("navigation block"));
+        }
+        if !self
+            .validity
+            .consistent_with(expected, row.get::<i64>(0)? != 0)
+            || row.get::<i64>(2)? < row.get::<i64>(3)?
+        {
+            return Err(mismatch("lifecycle"));
+        }
+        let mut rows=db.query("SELECT n.surface,n.norm,s.ord,s.df FROM nav_lexemes n LEFT JOIN nav_surface s ON s.word=n.id",()).await?;
+        while let Some(row) = rows.next().await? {
+            let word = row.get::<String>(0)?;
+            let actual = match row.get::<Option<i64>>(2)? {
+                Some(ord) => Some((ord as usize, row.get::<i64>(3)? as usize)),
+                None => None,
+            };
+            if row.get::<String>(1)? != query::norm(&word) || self.surfaces.remove(&word) != actual
+            {
+                return Err(mismatch("surface dictionary"));
+            }
+        }
+        if !self.surfaces.is_empty() {
+            return Err(mismatch("surface dictionary"));
         }
         Ok(())
     }

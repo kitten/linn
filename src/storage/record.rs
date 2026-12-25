@@ -121,6 +121,18 @@ impl Validity {
         }
     }
 
+    pub(super) fn consistent_with(&self, expected: &Self, forgotten: bool) -> bool {
+        fn matches(
+            actual: &BTreeSet<String>,
+            expected: &BTreeSet<String>,
+            forgotten: bool,
+        ) -> bool {
+            actual == expected || (forgotten && actual.is_superset(expected))
+        }
+        matches(&self.closed, &expected.closed, forgotten)
+            && matches(&self.superseded, &expected.superseded, forgotten)
+    }
+
     pub fn eligible(&self, record: &Record, now: &str) -> bool {
         record.projected_eligible.unwrap_or_else(|| {
             record.state == "accepted"

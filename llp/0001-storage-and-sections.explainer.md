@@ -1000,7 +1000,11 @@ Explicit integrity diagnostics also verify navigation counts, reference targets,
 catalog expiry sums, POS pair membership, packed layouts and section mean keys.
 These checks run only on request and do not certify the numerical values of embeddings.
 Check mapping coverage, relative canonical order and first surface occurrences
-during `index:check`, permitting gaps left by local erasure.
+during `index:check`, permitting gaps left by local erasure. Compare headers,
+eligibility, totals, spans, section flags, surface statistics and every direct
+and deep tree membership with the original envelopes and bytes. Local erasure
+may preserve prior suppression, but cannot remove suppression required by
+surviving originals. Keep these scans out of ordinary open and search.
 Preserve first-occurrence surface order, lifecycle eligibility (including
 earlier targets), expiry totals, trees, links and global fallback projections.
 If the base is unavailable, reconstruct all derived rows together. Recomputing
