@@ -194,9 +194,8 @@ pub struct IncompleteSentenceIter<'t> {
     ranges: std::vec::IntoIter<Range<usize>>,
     position: Position,
 }
-impl<'t> Iterator for IncompleteSentenceIter<'t> {
-    type Item = IncompleteSentence<'t>;
-    fn next(&mut self) -> Option<Self::Item> {
+impl<'t> IncompleteSentenceIter<'t> {
+    fn next_input(&mut self) -> Option<(&'t str, Position)> {
         let mut range = self.ranges.next()?;
         while self.text[range.clone()].trim().is_empty() {
             if let Some(next) = self.ranges.next() {
@@ -211,7 +210,50 @@ impl<'t> Iterator for IncompleteSentenceIter<'t> {
             byte: text.len(),
             char: text.chars().count(),
         };
+        Some((text, shift))
+    }
+}
+impl<'t> Iterator for IncompleteSentenceIter<'t> {
+    type Item = IncompleteSentence<'t>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let (text, shift) = self.next_input()?;
         self.tokenizer.tokenize(text).map(|s| s.rshift(shift))
+    }
+}
+
+// The disambiguator receives shifted spans. Reuse only identical inputs,
+// including both coordinates, and never retain text beyond this caller.
+#[derive(Default)]
+pub(crate) struct SentenceCache<'t> {
+    entries: std::collections::HashMap<(&'t str, usize, usize), Arc<Sentence<'t>>>,
+    bytes: usize,
+}
+impl Tokenizer {
+    pub(crate) fn pipe_cached<'t>(
+        &'t self,
+        text: &'t str,
+        cache: &mut SentenceCache<'t>,
+    ) -> impl Iterator<Item = Arc<Sentence<'t>>> {
+        let mut inputs = self.sentencize(text);
+        std::iter::from_fn(move || {
+            let (text, shift) = inputs.next_input()?;
+            let key = (text, shift.byte, shift.char);
+            if let Some(hit) = cache.entries.get(&key) {
+                return Some(hit.clone());
+            }
+            let sentence = self.tokenize(text)?.rshift(shift);
+            let result = Arc::new(self.disambiguate(sentence).into_sentence());
+            const LIMIT: usize = 64 * 1024;
+            if text.len() <= LIMIT {
+                if cache.bytes + text.len() > LIMIT || cache.entries.len() >= 512 {
+                    cache.entries.clear();
+                    cache.bytes = 0;
+                }
+                cache.bytes += text.len();
+                cache.entries.insert(key, result.clone());
+            }
+            Some(result)
+        })
     }
 }
 pub struct SentenceIter<'t>(IncompleteSentenceIter<'t>);

@@ -666,7 +666,11 @@ transactionally after structural publication, guarded by the existing source
 version check. Within one publication, byte-identical source units may share
 their computed relative annotations. Validate each unit against its own original
 body and attach its own absolute base/end; retain every block and relation row.
-The temporary map is keyed by the complete original unit text, not normalized
+A bounded publication-local cache may also reuse the tagger output of
+byte-identical sentences at identical byte and character offsets. Split each
+unit independently and reapply token reconciliation, backtick and protected
+atom checks against that unit. Drop both caches before writing.
+The temporary unit map is keyed by the complete original unit text, not normalized
 words, and is dropped before publication. It is never a startup or persistent
 corpus index. During a missing publication readers fail explicitly. Every
 record/section insert, update or delete invalidates the projection, including

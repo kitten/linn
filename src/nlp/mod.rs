@@ -7,3 +7,4 @@ mod annotation;
 pub mod porter;
 
 pub use annotation::{Error, Tokenizer};
+pub(crate) use annotation::{tokenizer::SentenceCache, types::Sentence};

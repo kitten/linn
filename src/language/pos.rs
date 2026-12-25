@@ -125,8 +125,16 @@ impl Store {
             .collect())
     }
     async fn nominal_annotations(&self, text: &str) -> Result<Vec<NominalRelation>> {
+        self.select_relations(text, tokenizer()?.pipe(text).map(std::sync::Arc::new))
+            .await
+    }
+    async fn select_relations<'t>(
+        &self,
+        text: &'t str,
+        sentences: impl Iterator<Item = std::sync::Arc<crate::nlp::Sentence<'t>>>,
+    ) -> Result<Vec<NominalRelation>> {
         let mut out = Vec::new();
-        for (sentence_id, sentence) in tokenizer()?.pipe(text).enumerate() {
+        for (sentence_id, sentence) in sentences.enumerate() {
             let ts = sentence.tokens();
             let surfaces: Vec<_> = ts.iter().map(|t| &text[t.span().byte().clone()]).collect();
             let sentence_start = ts.first().map(|t| t.span().byte().start).unwrap_or(0);
@@ -239,6 +247,47 @@ mod pos_mapping_tests {
 #[cfg(test)]
 mod actual_pos_tests {
     use super::*;
+    #[tokio::test]
+    async fn sentence_reuse_preserves_coordinates_context_and_public_analyses() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::build(&dir.path().join("pos.db"), vec![])
+            .await
+            .unwrap();
+        let mut cache = crate::nlp::SentenceCache::default();
+        let t = tokenizer().unwrap();
+        for text in [
+            "abc. The local cache policy applies.",
+            "ab`. The local cache policy applies.",
+            "éx. The local cache policy applies.",
+            "猫. The local cache policy applies.",
+            "The local cache policy applies. The local cache policy applies.",
+            "
+ The local cache policy applies.　A cache key.",
+            "abc. The local cache policy applies.",
+        ] {
+            let cached: Vec<_> = t.pipe_cached(text, &mut cache).collect();
+            assert!(
+                cached
+                    .iter()
+                    .map(|s| s.as_ref())
+                    .eq(t.pipe(text).collect::<Vec<_>>().iter())
+            );
+            let actual = store
+                .select_relations(text, cached.into_iter())
+                .await
+                .unwrap();
+            let expected = store.nominal_annotations(text).await.unwrap();
+            assert_eq!(
+                serde_json::to_vec(&actual).unwrap(),
+                serde_json::to_vec(&expected).unwrap()
+            );
+        }
+        let text = "Exact cache match.";
+        let a = t.pipe_cached(text, &mut cache).next().unwrap();
+        let b = t.pipe_cached(text, &mut cache).next().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+    }
+
     #[tokio::test]
     async fn sql_coordinates_and_public_pipeline() {
         let dir = tempfile::tempdir().unwrap();
@@ -363,6 +412,7 @@ impl Store {
         }
         let mut prepared = Vec::new();
         let mut reused = 0;
+        let mut sentences = crate::nlp::SentenceCache::default();
         let mut unit_cache =
             std::collections::HashMap::<&str, std::sync::Arc<Vec<NominalRelation>>>::new();
         let existing = self.db.prepare(
@@ -440,7 +490,10 @@ impl Store {
                 let relations = if let Some(cached) = unit_cache.get(unit) {
                     cached.clone()
                 } else {
-                    let relations = std::sync::Arc::new(self.nominal_annotations(unit).await?);
+                    let relations = std::sync::Arc::new(
+                        self.select_relations(unit, tokenizer()?.pipe_cached(unit, &mut sentences))
+                            .await?,
+                    );
                     unit_cache.insert(unit, relations.clone());
                     relations
                 };
@@ -453,6 +506,7 @@ impl Store {
                 serde_json::to_vec(&annotations)?,
             ));
         }
+        drop(sentences);
         drop(unit_cache);
         drop(existing);
         let tx = self.publication_transaction().await?;
