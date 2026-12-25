@@ -931,6 +931,29 @@ async fn export_warning_uses_hash_instead_of_secret_like_record_id() {
 }
 
 #[test]
+fn sync_timing_requires_explicit_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("timings.db");
+    for setting in ["0", "", "1"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_linn"))
+            .arg("--store")
+            .arg(&db)
+            .arg("sync")
+            .env("LINN_SYNC_TIMINGS", setting)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr)
+                .matches("linn sync timing:")
+                .count(),
+            usize::from(setting == "1")
+        );
+    }
+    cli(&db, &["daemon:stop"], None);
+}
+
+#[test]
 fn suggestions_quote_the_explicit_store() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("it's local.db");

@@ -913,6 +913,7 @@ fn no_op_sync_has_one_completion_and_outline_failure_is_json() {
         text.contains("0 changes applied, 0 changes sent."),
         "{text}"
     );
+    assert!(text.contains("Pair with linn --store") && text.contains("sync:pair"));
     let detailed = fixture.run_with_details(&["sync"], None, true);
     assert!(detailed.status.success());
     let report = String::from_utf8_lossy(&detailed.stdout);

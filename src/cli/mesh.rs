@@ -237,21 +237,23 @@ pub(super) struct ProgressRenderer {
 }
 impl Default for ProgressRenderer {
     fn default() -> Self {
-        let mut renderer = Self::new(super::presentation::current().err.0);
-        renderer.details = sync_details();
-        renderer
+        Self::with_details(super::presentation::current().err.0, sync_details())
     }
 }
 impl ProgressRenderer {
+    #[cfg(test)]
     fn new(interactive: bool) -> Self {
+        Self::with_details(interactive, false)
+    }
+    fn with_details(human: bool, details: bool) -> Self {
         Self {
             last: None,
             phase: None,
             drawn: None,
             columns: None,
-            human: interactive,
-            details: false,
-            interactive,
+            human,
+            details,
+            interactive: human && !details,
             active: false,
             message: None,
             indexing_logged: false,
@@ -261,9 +263,9 @@ impl ProgressRenderer {
     pub(super) fn render(&mut self, progress: &crate::mesh::status::Progress) {
         let (phase, line) = self.format_progress(progress);
         self.message = Some((phase, line.clone()));
-        let _ = self.draw(
-            &line,
+        let _ = self.present(
             phase,
+            &line,
             std::time::Instant::now(),
             if self.interactive {
                 super::presentation::stderr_columns()
@@ -353,10 +355,30 @@ impl ProgressRenderer {
         let Some(columns) = width.filter(|w| *w > 1) else {
             return Ok(());
         };
-        let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        let line = format!("{} {message}", frames[self.frame % frames.len()]);
-        self.frame += 1;
-        self.draw(&line, phase, now, Some(columns), out)
+        self.present(phase, &message, now, Some(columns), out)
+    }
+    fn present(
+        &mut self,
+        phase: u8,
+        message: &str,
+        now: std::time::Instant,
+        width: Option<usize>,
+        out: &mut impl Write,
+    ) -> std::io::Result<()> {
+        if self.interactive
+            && width.is_some_and(|n| n > 1)
+            && (!self.active || self.columns == width)
+        {
+            let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            let line = format!("{} {message}", frames[self.frame % frames.len()]);
+            self.draw(&line, phase, now, width, out)?;
+            if self.last.as_deref() == Some(&line) {
+                self.frame += 1;
+            }
+            Ok(())
+        } else {
+            self.draw(message, phase, now, width, out)
+        }
     }
     fn draw(
         &mut self,
@@ -523,7 +545,9 @@ fn human_progress_line(job: &crate::mesh::status::Job) -> String {
 }
 
 fn human_summary(report: &crate::mesh::jobs::Report) -> String {
-    let outcome = if report.cohort.len() <= 1 && report.complete {
+    let outcome = if report.cohort.is_empty() && report.complete {
+        guidance("Sync complete\nThis store has not joined a mesh. Pair with linn sync:pair.")
+    } else if report.cohort.len() == 1 && report.complete {
         "Sync complete\nNo paired stores to sync with.".into()
     } else if report.complete {
         format!(
@@ -577,7 +601,7 @@ fn counted(count: usize, singular: &str, plural: &str) -> String {
 
 fn summary(report: &crate::mesh::jobs::Report) -> String {
     let mut text = if report.cohort.is_empty() && report.complete {
-        "Sync complete: no enrolled peers to sync with.".into()
+        guidance("Sync complete: no enrolled peers to sync with. Pair with linn sync:pair.")
     } else if report.complete {
         format!(
             "Sync complete across {}, including this peer.",
@@ -690,20 +714,25 @@ fn report_diagnostics(
         if (!collected || !distributed)
             && (details || !report.failures.iter().any(|f| &f.peer == peer))
         {
-            let peer = crate::mesh::names::reference(peer, &report.names);
             if !details {
+                if let Some(name) = crate::mesh::names::label(peer, &report.names) {
+                    write!(out, "{name}: ")?;
+                }
                 writeln!(
                     out,
-                    "Sync unfinished: receiving {}; sharing {} ({peer})",
+                    "{} receiving {}; sharing {} ({})",
+                    err.warning("Sync unfinished:"),
                     if collected { "complete" } else { "incomplete" },
                     if distributed {
                         "complete"
                     } else {
                         "incomplete"
-                    }
+                    },
+                    err.quiet(peer)
                 )?;
                 continue;
             }
+            let peer = crate::mesh::names::reference(peer, &report.names);
             writeln!(
                 out,
                 "Peer ID {peer}: collection {}; distribution {}.",
@@ -810,14 +839,20 @@ fn sentence_case(text: &str) -> String {
 
 fn human_failure(failure: &crate::mesh::jobs::Failure) -> String {
     use crate::mesh::failure::Kind;
-    let reason = if failure.kind == Kind::Offline {
-        "unreachable".to_owned()
+    if failure.kind == Kind::Offline {
+        return format!("Unreachable peer ({})", failure.peer);
+    }
+    if failure.kind == Kind::Version
+        && failure.message == format!("update linn on peer {}, then retry", failure.peer)
+    {
+        return format!("Update Linn on this peer, then retry. ({})", failure.peer);
+    }
+    let message = failure.message.replace(['\n', '\r'], " ");
+    let reason = message.trim().trim_end_matches('.');
+    let reason = if reason.is_empty() {
+        "Sync failed"
     } else {
-        failure
-            .message
-            .replace(['\n', '\r'], " ")
-            .trim_end_matches('.')
-            .to_owned()
+        reason
     };
     let recovery = match failure.kind {
         Kind::Publication => " Run linn index:rebuild before retrying.",
@@ -826,11 +861,7 @@ fn human_failure(failure: &crate::mesh::jobs::Failure) -> String {
         _ => "",
     };
     let recovery = guidance(recovery);
-    if failure.kind == Kind::Offline {
-        format!("Unreachable peer ({})", failure.peer)
-    } else {
-        format!("{}.{recovery} ({})", sentence_case(&reason), failure.peer)
-    }
+    format!("{}.{recovery} ({})", sentence_case(reason), failure.peer)
 }
 
 fn styled_failure(
@@ -1403,6 +1434,40 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_peer_has_one_identity_and_a_styled_status() {
+        let id = "a".repeat(64);
+        let mut report = Report {
+            cohort: vec![id.clone()],
+            ..Default::default()
+        };
+        report.names.insert(id.clone(), "user@host".into());
+        for collision in [false, true] {
+            if collision {
+                report.names.insert("b".repeat(64), "user@host".into());
+            }
+            for color in [false, true] {
+                let mut out = Vec::new();
+                report_diagnostics(
+                    &report,
+                    super::super::presentation::Style(color),
+                    false,
+                    &mut out,
+                )
+                .unwrap();
+                let text = String::from_utf8(out).unwrap();
+                assert!(text.starts_with(if collision {
+                    "user@host (AAAA): "
+                } else {
+                    "user@host: "
+                }));
+                assert_eq!(text.matches(&id).count(), 1);
+                assert_eq!(text.contains(&format!("\x1b[2m{id}")), color);
+                assert!(!text.contains("))"));
+            }
+        }
+    }
+
+    #[test]
     fn human_failures_are_single_line_and_keep_recovery_advice() {
         let mut failure = crate::mesh::jobs::Failure {
             peer: "remote".into(),
@@ -1411,6 +1476,16 @@ mod tests {
             message: "protocol details".into(),
         };
         assert_eq!(human_failure(&failure), "Unreachable peer (remote)");
+        use crate::mesh::failure::Kind;
+        failure.kind = Kind::Version;
+        failure.message = "update linn on peer remote, then retry".into();
+        assert_eq!(
+            human_failure(&failure),
+            "Update Linn on this peer, then retry. (remote)"
+        );
+        failure.kind = Kind::Timeout;
+        failure.message.clear();
+        assert!(human_failure(&failure).starts_with("Sync failed."));
         failure.kind = crate::mesh::failure::Kind::Publication;
         failure.message = "publication\nfailed.".into();
         assert_eq!(
@@ -1662,6 +1737,29 @@ mod progress_tests {
             renderer.spin(now, width, &mut output).unwrap();
             assert!(output.is_empty());
         }
+    }
+
+    #[test]
+    fn detailed_terminal_keeps_long_lines_and_compact_phases_start_with_a_frame() {
+        let now = Instant::now();
+        let mut detailed = ProgressRenderer::with_details(true, true);
+        let mut out = Vec::new();
+        let message = format!("{} 3 reached, 0 contacts pending", "x".repeat(90));
+        detailed
+            .present(1, &message, now, Some(80), &mut out)
+            .unwrap();
+        detailed.clear(Some(80), &mut out).unwrap();
+        assert_eq!(out, format!("{message}\n").as_bytes());
+        let mut compact = ProgressRenderer::new(true);
+        let mut screen = Screen::default();
+        compact
+            .present(1, "First", now, Some(80), &mut screen)
+            .unwrap();
+        assert_eq!(screen.row, "⠋ First".as_bytes());
+        compact
+            .present(2, "Next", now, Some(80), &mut screen)
+            .unwrap();
+        assert_eq!(screen.row, "⠙ Next".as_bytes());
     }
 
     #[test]

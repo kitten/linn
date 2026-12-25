@@ -175,6 +175,12 @@ replica publication. This store-wide activity can serve several active runs.
 Keep the transfer counts and underlying job phase intact. Sampling a changed
 indexing flag does not advance network progress or reset an idle deadline.
 
+Detailed progress always uses persistent, untruncated lines, including on
+terminals. Compact animation includes a frame on the first draw of each phase.
+An empty cohort indicates no mesh identity and includes pairing guidance.
+An enrolled store alone in its mesh gets no pairing prompt. Unfinished peer
+messages lead with the display name when known and end with one full ID.
+
 With `LINN_SYNC_TIMINGS=1`, print one aggregate timing line to stderr after
 sync or pairing with first sync, including on failure. Preserve ordinary
 output and machine-readable stdout.

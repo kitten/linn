@@ -14,7 +14,7 @@ pub struct Diagnostics {
 impl Diagnostics {
     pub fn from_environment() -> Self {
         Self {
-            sync: std::env::var_os("LINN_SYNC_TIMINGS").is_some(),
+            sync: std::env::var_os("LINN_SYNC_TIMINGS").is_some_and(|v| v == "1"),
             startup: std::env::var_os("LINN_STARTUP_TIMINGS").is_some(),
             pos: std::env::var_os("LINN_POS_TIMINGS").is_some(),
             trace: std::env::var_os("LINN_POS_TRACE").is_some(),
