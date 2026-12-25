@@ -445,9 +445,15 @@ async fn execute_store(
                     r.state == "accepted" && r.close.as_ref().is_some_and(|c| c.target == record.id)
                 });
                 let reason = if let Some(child) = child {
-                    format!("superseded by {}", child.id)
+                    format!(
+                        "superseded by {}",
+                        crate::error::display_record_id(child.id.clone())?
+                    )
                 } else if let Some(close) = close {
-                    format!("closed by {}", close.id)
+                    format!(
+                        "closed by {}",
+                        crate::error::display_record_id(close.id.clone())?
+                    )
                 } else {
                     "expired or not accepted".into()
                 };

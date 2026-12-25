@@ -23,6 +23,23 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub(crate) fn display_record_id(id: String) -> Result<String> {
+    if !id.chars().any(char::is_control) {
+        return Ok(id);
+    }
+    // JSON leaves DEL and C1 controls unescaped. Keep the quoted ID safe
+    // to print and round-trippable as a JSON string.
+    let mut quoted = String::new();
+    for ch in serde_json::to_string(&id)?.chars() {
+        if ch.is_control() {
+            quoted.push_str(&format!("\\u{:04x}", ch as u32));
+        } else {
+            quoted.push(ch);
+        }
+    }
+    Ok(quoted)
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum ErrorCode {
     Invalid,

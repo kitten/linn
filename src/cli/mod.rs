@@ -5,7 +5,7 @@ mod mesh;
 pub mod paths;
 mod presentation;
 use crate::{
-    error::{Error, Result},
+    error::{Error, Result, display_record_id},
     retrieval::lexical::centered,
     storage::Call,
 };
@@ -614,23 +614,6 @@ pub async fn run() -> Result<i32> {
     }
     render(reply.value, args.json, closing)
 }
-fn display_record_id(id: String) -> Result<String> {
-    if !id.chars().any(char::is_control) {
-        return Ok(id);
-    }
-    // JSON leaves DEL and C1 controls unescaped. Keep the quoted ID safe
-    // to print and round-trippable as a JSON string.
-    let mut quoted = String::new();
-    for ch in serde_json::to_string(&id)?.chars() {
-        if ch.is_control() {
-            quoted.push_str(&format!("\\u{:04x}", ch as u32));
-        } else {
-            quoted.push(ch);
-        }
-    }
-    Ok(quoted)
-}
-
 fn render(value: crate::application::Value, json_output: bool, closing: bool) -> Result<i32> {
     use crate::application::Value;
     let style = presentation::current().out;

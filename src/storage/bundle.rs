@@ -116,7 +116,7 @@ impl Store {
                    AND (json_extract(CAST(wh.data AS TEXT),'$.close.target')=s.id
                      OR (json_extract(CAST(wh.data AS TEXT),'$.close') IS NULL AND json_extract(CAST(wh.data AS TEXT),'$.parent')=s.id))) LIMIT 1", ()).await?;
             if let Some(row) = hidden.next().await? {
-                return Err(Error::Invalid(format!("history selection omits lifecycle witness for {}; broaden selection, or index:rebuild if its witness was forgotten", row.get::<String>(0)?)));
+                return Err(Error::Invalid(format!("history selection omits lifecycle witness for {}; broaden selection, or index:rebuild if its witness was forgotten", crate::error::display_record_id(row.get::<String>(0)?)?)));
             }
             drop(hidden);
             writer.write_all(&encoded(&Header { format: "linn-export".into(), version: 1 })?)?;

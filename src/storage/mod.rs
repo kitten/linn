@@ -2512,7 +2512,7 @@ impl Store {
             {
                 return Err(Error::Invalid(format!(
                     "immutable record conflict: {}",
-                    original.id
+                    crate::error::display_record_id(original.id)?
                 )));
             }
             new.remove(&original.id);

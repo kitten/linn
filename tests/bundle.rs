@@ -218,6 +218,52 @@ fn bundle_rejects_id_only_item_even_with_a_valid_digest() {
 }
 
 #[tokio::test]
+async fn show_quotes_legacy_lifecycle_ids_without_changing_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("show.db");
+    let child = "child\0esc\x1b[31m";
+    let close = "close\0esc\x1b[31m";
+    let replica = Replica::open(&db).await.unwrap();
+    for value in [
+        json!({"id":"old","body":"Original version."}),
+        json!({"id":child,"parent":"old","body":"New version."}),
+        json!({"id":"closed","body":"Closed version."}),
+        json!({"id":close,"body":"","close":{"target":"closed","reason":"correct"}}),
+    ] {
+        let envelope = value.to_string();
+        replica
+            .apply(
+                &Item {
+                    id: value["id"].as_str().unwrap().into(),
+                    envelope_hash: Some(linn::storage::record::hash(envelope.as_bytes())),
+                    body_hash: Some(linn::storage::record::hash(
+                        value["body"].as_str().unwrap().as_bytes(),
+                    )),
+                    envelope: Some(envelope),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    replica.finish().await.unwrap();
+    drop(replica);
+    for (id, witness) in [("old", child), ("closed", close)] {
+        let out = cli(&db, &["show", id], None);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains(['\0', '\x1b']));
+        assert!(text.contains(&serde_json::to_string(witness).unwrap()));
+    }
+    let out = cli(&db, &["show", "old", "--json"], None);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["superseded_by"],
+        child
+    );
+    cli(&db, &["daemon:stop"], None);
+}
+
+#[tokio::test]
 async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("legacy.db");
@@ -239,6 +285,28 @@ async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
     }
     source.finish().await.unwrap();
     drop(source);
+    let envelope = json!({"id":"a\0b","body":"different"}).to_string();
+    let line = format!(
+        "{}\n",
+        json!({"type":"item","item":Item {
+            id:"a\0b".into(),
+            envelope_hash:Some(linn::storage::record::hash(envelope.as_bytes())),
+            body_hash:Some(linn::storage::record::hash(b"different")),
+            envelope:Some(envelope),
+        }})
+    );
+    let digest = linn::storage::record::hash(line.as_bytes());
+    let bundle = format!(
+        "{{\"format\":\"linn-export\",\"version\":1}}\n{line}{{\"type\":\"end\",\"count\":1,\"sha256\":\"{digest}\"}}\n"
+    );
+    let conflict = cli(&db, &["import", "-"], Some(bundle.as_bytes()));
+    assert!(!conflict.status.success());
+    assert!(!conflict.stderr.contains(&0));
+    assert!(
+        String::from_utf8(conflict.stderr)
+            .unwrap()
+            .contains(r#"immutable record conflict: "a\u0000b""#)
+    );
     for id in ["a", r#""a""#, r#""a\u0000missing""#] {
         assert!(
             !cli(&db, &["add:forget", "--id-json", id], None)

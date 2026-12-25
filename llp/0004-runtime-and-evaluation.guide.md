@@ -281,7 +281,8 @@ linn add -      [--label <text>] [--unscoped] [--parent <ref>] [--stale-after <t
     `add:forget --id-json '"a\u0000b"'` to select the exact ID. Require
     a JSON string containing a NUL. Ordinary references remain literal.
     Print record IDs containing control characters as quoted JSON strings
-    in human and plain lists and write confirmations. JSON output retains
+    in human and plain lists, write confirmations, lifecycle reasons, and conflict or history
+    diagnostics. JSON output retains
     the exact identifier as a string.
 
 ### Write-time hygiene warnings

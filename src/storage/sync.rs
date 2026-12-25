@@ -579,8 +579,10 @@ impl Replica {
                 } else if entry.hash.is_none() {
                     Ok(true)
                 } else {
-                    Err(crate::mesh::failure::Kind::Conflict
-                        .error(format!("immutable record conflict: {}", entry.id)))
+                    Err(crate::mesh::failure::Kind::Conflict.error(format!(
+                        "immutable record conflict: {}",
+                        crate::error::display_record_id(entry.id.clone())?
+                    )))
                 }
             }
             .await;
@@ -625,8 +627,10 @@ impl Replica {
                 return if same {
                     Ok(false)
                 } else {
-                    Err(crate::mesh::failure::Kind::Conflict
-                        .error(format!("immutable record conflict: {}", item.id)))
+                    Err(crate::mesh::failure::Kind::Conflict.error(format!(
+                        "immutable record conflict: {}",
+                        crate::error::display_record_id(item.id.clone())?
+                    )))
                 };
             }
             drop(rows);
@@ -711,8 +715,10 @@ impl Replica {
                 return Ok(false);
             }
             if item.envelope.is_some() {
-                return Err(crate::mesh::failure::Kind::Conflict
-                    .error(format!("immutable record conflict: {}", item.id)));
+                return Err(crate::mesh::failure::Kind::Conflict.error(format!(
+                    "immutable record conflict: {}",
+                    crate::error::display_record_id(item.id.clone())?
+                )));
             }
         }
         // Published tombstones always win; published identical records are no-ops.
@@ -734,8 +740,10 @@ impl Replica {
                 return if Some(row.get::<String>(0)?) == item.envelope_hash {
                     Ok(false)
                 } else {
-                    Err(crate::mesh::failure::Kind::Conflict
-                        .error(format!("immutable record conflict: {}", item.id)))
+                    Err(crate::mesh::failure::Kind::Conflict.error(format!(
+                        "immutable record conflict: {}",
+                        crate::error::display_record_id(item.id.clone())?
+                    )))
                 };
             }
         }
