@@ -244,6 +244,13 @@ async fn check_ordinals(db: &Connection) -> Result<()> {
 
 pub(super) async fn check_inventory(db: &Connection) -> Result<()> {
     check_ordinals(db).await?;
+    // The sizing view uses the queue key, so comparing it with sync_sizes
+    // alone cannot detect an item stored under another record's ID.
+    let mut staged = db.query("SELECT id,item FROM sync_incoming", ()).await?;
+    while let Some(row) = staged.next().await? {
+        Item::staged(&row.get::<String>(0)?, &row.get::<Vec<u8>>(1)?)?.validate(None)?;
+    }
+    drop(staged);
     let mut rows=db.query("SELECT EXISTS(SELECT id,hash,scope,frame_bytes,envelope_bytes FROM sync_sizes EXCEPT SELECT * FROM sync_size_source)
       OR EXISTS(SELECT * FROM sync_size_source EXCEPT SELECT id,hash,scope,frame_bytes,envelope_bytes FROM sync_sizes)
       OR NOT EXISTS(SELECT 1 FROM sync_lineage WHERE singleton=1 AND typeof(stamp)='blob' AND length(stamp)=16)
@@ -2099,6 +2106,7 @@ mod schema_tests {
         r.apply(&item("live"), None).await.unwrap();
         r.finish().await.unwrap();
         r.apply(&item("a"), None).await.unwrap();
+        check_inventory(&r.db).await.unwrap();
         r.db.execute(
             "UPDATE sync_incoming SET item=? WHERE id='a'",
             [serde_json::to_vec(&Item {
@@ -2111,6 +2119,9 @@ mod schema_tests {
         )
         .await
         .unwrap();
+        let store = Store::open(&r.path).await.unwrap();
+        let error = store.integrity().await.unwrap_err();
+        assert!(error.to_string().contains("staged item ID"), "{error}");
         assert!(r.get("a", None).await.is_err());
         assert!(r.finish().await.is_err());
         assert!(
