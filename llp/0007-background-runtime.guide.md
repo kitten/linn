@@ -216,7 +216,7 @@ Reject a foreign platform's native representation. Store files themselves must
 have UTF-8 canonical paths because libSQL requires them; return an ordinary typed
 error before creating coordination files or starting a daemon for an unsupported
 store path. This backend restriction does not apply to source/runtime paths.
-Record source-path text keeps its existing display conversion under LLP 0001.
+Apply LLP 0004's Git path spelling only when deriving textual repository metadata.
 
 ### Stable owner directory
 

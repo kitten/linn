@@ -32,13 +32,7 @@ pub(super) fn prepare(task: &InputTask) -> Result<Prepared> {
                     "file input context must use absolute paths".into(),
                 ));
             }
-            let path = file
-                .repository
-                .as_ref()
-                .and_then(|root| file.path.strip_prefix(root).ok())
-                .unwrap_or(&file.path)
-                .to_string_lossy()
-                .into_owned();
+            let path = crate::native_path::source_text(&file.path, file.repository.as_deref());
             ("doc", Some(path))
         }
     };

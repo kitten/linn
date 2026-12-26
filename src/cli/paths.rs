@@ -167,7 +167,10 @@ fn scope_in(repo: &git2::Repository) -> Option<String> {
             } else {
                 common.commondir()
             };
-            Some(format!("local:{}", root.canonicalize().ok()?.display()))
+            Some(format!(
+                "local:{}",
+                crate::native_path::git_path(&root.canonicalize().ok()?)
+            ))
         })
 }
 // libgit2's named-remote API selects the last URL; Linn uses Git's first fetch URL.
@@ -203,12 +206,10 @@ pub fn remote_scope(url: &str) -> Option<String> {
 }
 pub fn source_path(path: &Path) -> Result<String> {
     let absolute = std::fs::canonicalize(path)?;
-    let root = workdir();
-    Ok(root
-        .and_then(|root| absolute.strip_prefix(root).ok().map(PathBuf::from))
-        .unwrap_or(absolute)
-        .to_string_lossy()
-        .into())
+    Ok(crate::native_path::source_text(
+        &absolute,
+        workdir().as_deref(),
+    ))
 }
 
 pub fn evidence(path: &Path) -> Result<String> {

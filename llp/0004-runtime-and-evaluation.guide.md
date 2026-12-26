@@ -128,7 +128,11 @@ Commands are in three groups. An agent that reads memory needs only the first.
      use `local:<canonical reported workdir>`. Otherwise, or if it has no workdir, use
      `local:<canonical common directory>`. Honor `core.worktree` for submodules and share
      this identity across linked worktrees.
-     Keep source paths relative to the active worktree's workdir.
+     Keep source paths relative to the active worktree's workdir. On Windows,
+     write local scope roots and repository-relative document paths with Git's
+     forward slashes and ordinary drive or UNC prefixes. Use native paths for
+     membership checks, IPC and file access. Preserve absolute paths outside
+     the checkout, supplied note citations and all existing envelopes.
 
   Scopes compare case-insensitively.
   Read scope with git2/libgit2 repository discovery and effective file configuration,

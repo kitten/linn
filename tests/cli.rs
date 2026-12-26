@@ -1131,7 +1131,7 @@ fn global_options_and_recovery_commands_are_explicit() {
 #[test]
 fn suggestions_quote_the_explicit_store() {
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("it's local.db");
+    let db = dir.path().join("private").join("it's local.db");
     for body in ["First entry.", "Second entry."] {
         assert!(
             cli(&db, &["add", "-", "--unscoped"], Some(body))
@@ -1139,9 +1139,13 @@ fn suggestions_quote_the_explicit_store() {
                 .success()
         );
     }
+    #[cfg(windows)]
+    let escape = "''";
+    #[cfg(unix)]
+    let escape = "'\\''";
     let prefix = format!(
         "linn --store '{}'",
-        db.display().to_string().replace('\'', "'\\''")
+        db.display().to_string().replace('\'', escape)
     );
     for (args, command) in [
         (&["list", "--limit", "1"][..], "list --cursor "),
