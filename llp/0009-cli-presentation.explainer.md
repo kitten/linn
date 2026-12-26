@@ -18,6 +18,9 @@ LLP 0004 owns command semantics and LLP 0008 owns synchronization semantics.
 
 [The presentation module](../src/cli/presentation.rs) resolves the policy once per
 invocation and independently checks stdout and stderr terminal capability.
+On Windows, use plain output on native console buffers unless both processed
+output and virtual terminal processing are enabled. Inspect each handle without
+changing its mode. Preserve terminal detection for MSYS and Cygwin pipes.
 Non-terminal streams retain the compact plain layout. Any nonempty `NO_COLOR`,
 `TERM=dumb`/`unknown`, `CI=1`/`true`, or a zero-valued `CLICOLOR`, `COLOR` or
 `FORCE_COLOR` disables all generated styling, extra spacing, human layout and

@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -60,6 +61,10 @@ def main():
         finally:
             run("daemon:stop")
         store.unlink()
+        # The console probe allocates its own console in a separate process.
+        probe = Path(__file__).with_name("windows_console.py").resolve()
+        subprocess.run([sys.executable, probe, exe, store], cwd=root, env=env,
+                       check=True, timeout=90)
 
 
 if __name__ == "__main__":
