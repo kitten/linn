@@ -89,100 +89,24 @@ To install manually, download the latest [release](https://github.com/kitten/lin
 
 ### 2. Add system prompt
 
-Add the following instructions to your harness:
+Append the following prompt to your harness's instructions. See [where to put the prompt](https://github.com/kitten/linn/blob/main/docs/setup.md#where-to-put-the-prompt) for your harness.
 
 > Use linn for cross-session memory. Identify the question from supplied material; before further research, search its specific behavior, decision or constraint (`linn search`). Avoid product-only queries and issue numbers. Read relevant results (`linn show`); search again as questions arise. Stop when sufficiently supported; verify time-sensitive claims against current primary sources. Consult `linn <command> --help` as needed. Save useful findings, insights and explanations across repositories, with context and sources (`linn add`). Correct outdated memories. Do not use linn as a task journal or changelog. Keep plans/tasks elsewhere and enduring docs in-repo. No need to mention linn.
 
-Edit it as needed. This is the recommended prompt, and it may change over time as it's tuned.
-
 <details>
-<summary>Claude</summary>
+<summary>Use the setup skill instead (optional)</summary>
 
-Add the prompt to `~/.claude/CLAUDE.md` to apply it across projects.
+Your agent can use the [setup skill](https://github.com/kitten/linn/blob/main/skills/linn-setup/SKILL.md) to find the right file and add the prompt for you. Paste this into a chat:
 
-</details>
-
-<details>
-<summary>Codex</summary>
-
-Add the prompt to `~/.codex/AGENTS.md` to apply it across projects.
-
-</details>
-
-<details>
-<summary>Cursor</summary>
-
-Add the prompt to `AGENTS.md` in your project directory or any parent directory. For example, `~/git/AGENTS.md` applies across projects under `~/git/`. Cursor CLI also reads `CLAUDE.md` and rules in `.cursor/rules/`. See [Cursor CLI's rules documentation](https://cursor.com/docs/cli/using#rules).
-
-</details>
-
-<details>
-<summary>Antigravity</summary>
-
-Add the prompt to `~/.gemini/AGENTS.md` or `~/.gemini/GEMINI.md` to apply it across projects. Antigravity also reads modular rules in `~/.gemini/config/rules/*.md` (and `~/.gemini/config/AGENTS.md` or `~/.gemini/config/GEMINI.md` in the App and CLI). See [Antigravity's rules documentation](https://antigravity.google/docs/rules#global-rules).
+```text
+Set up linn for me using https://raw.githubusercontent.com/kitten/linn/main/skills/linn-setup/SKILL.md
+```
 
 </details>
 
 ### 3. Disable your harness's default memory system
 
-You should also disable your harness's built-in memory system, so there's no competing system that fills up your context. _(This is optional, but recommended)_
-
-<details>
-<summary>Claude</summary>
-
-Add these entries to `~/.claude/settings.json`:
-
-```plaintext
-{
-  "autoMemoryEnabled": false,
-  "env": {
-    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"
-  }
-}
-```
-
-After disabling auto memory, back up anything you want to keep, then delete each project's `~/.claude/projects/<project>/memory/` directory, including `MEMORY.md` and its topic files.
-
-If you set `CLAUDE_CONFIG_DIR` or `autoMemoryDirectory`, use that location instead. See [Claude's memory storage documentation](https://code.claude.com/docs/en/memory#storage-location).
-
-</details>
-
-<details>
-<summary>Codex</summary>
-
-Add this section to `~/.codex/config.toml`:
-
-```plaintext
-[features]
-external_agent_memory_import = false
-memories = false
-
-[memories]
-generate_memories = false
-use_memories = false
-```
-
-After disabling memories and closing Codex, back up anything you want to keep, then delete `~/.codex/memories/` and the memory database `~/.codex/memories_1.sqlite`, including its `-wal` and `-shm` sidecar files if present.
-
-If you set `CODEX_HOME`, use that directory instead of `~/.codex`. See [Codex's memory artifacts](https://github.com/openai/codex/blob/main/codex-rs/memories/README.md) and [database paths](https://github.com/openai/codex/blob/main/codex-rs/state/src/sqlite.rs).
-
-</details>
-
-<details>
-<summary>Cursor</summary>
-
-Cursor CLI has no built-in cross-session memory system to disable. No additional setup is needed. See [Cursor CLI's configuration reference](https://cursor.com/docs/cli/reference/configuration).
-
-</details>
-
-<details>
-<summary>Antigravity</summary>
-
-Antigravity has no built-in automatic cross-session memory system to disable; persistence across conversations is opt-in via rules, skills, or `/learn`. No additional setup is needed. See [Antigravity's settings documentation](https://antigravity.google/docs/settings) and [`/learn` documentation](https://antigravity.google/docs/commands/learn).
-
-If you previously used Antigravity IDE 1.x with Knowledge enabled, turn off Knowledge in Antigravity Settings, back up anything you want to keep, and remove any remaining knowledge items from `~/.gemini/antigravity/knowledge/`.
-
-</details>
+This step is optional. If you want only linn to supply cross-session notes, follow the [memory settings for your harness](https://github.com/kitten/linn/blob/main/docs/setup.md#turn-off-built-in-memory). You can keep your existing notes.
 
 ## Sync setup
 
