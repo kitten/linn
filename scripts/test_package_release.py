@@ -3,6 +3,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 from package_release import TARGETS, filename, manifest, package, version
 
@@ -13,7 +14,7 @@ class ReleasePackaging(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.source = self.root / "package"
-        for relative in ["bin/linn", "share/doc/linn/LICENSE",
+        for relative in ["bin/linn", "bin/linn.exe", "share/doc/linn/LICENSE",
                          "share/doc/linn/THIRD_PARTY_NOTICES", "share/doc/linn/NLP-LICENSE"]:
             path = self.source / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,6 +37,16 @@ class ReleasePackaging(unittest.TestCase):
         self.assertEqual(first.with_name(first.name + ".sha256").read_text(),
                          f"{digest}  {first.name}\n")
 
+    def test_windows_zip(self):
+        for target in ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
+            archive = package(self.source, self.root / "dist", target, "1.0.0")
+            with zipfile.ZipFile(archive) as zipped:
+                self.assertEqual(sorted(zipped.namelist()), sorted(
+                    f"{archive.stem}/{name}" for name in
+                    ["linn.exe", "LICENSE", "NLP-LICENSE", "README.md", "THIRD_PARTY_NOTICES"]))
+                self.assertEqual(zipped.read(f"{archive.stem}/linn.exe"),
+                                 (self.source / "bin/linn.exe").read_bytes())
+
     def test_tag_matches_manifest_version(self):
         (self.root / "Cargo.toml").write_text('[package]\nversion = "1.2.3-beta.1"\n')
         self.assertEqual(version("v1.2.3-beta.1", self.root), "1.2.3-beta.1")
@@ -48,7 +59,7 @@ class ReleasePackaging(unittest.TestCase):
         for system in TARGETS:
             package(self.source, output, system, "0.1.0")
         manifest(output, "0.1.0")
-        self.assertEqual(len((output / "SHA256SUMS").read_text().splitlines()), 3)
+        self.assertEqual(len((output / "SHA256SUMS").read_text().splitlines()), 5)
         archive = output / filename("0.1.0", "aarch64-linux")
         original = archive.read_bytes()
         archive.write_bytes(original + b"corrupt")

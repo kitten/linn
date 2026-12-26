@@ -553,14 +553,23 @@ cross-device or cross-account interoperability.
 GitHub Actions runs CI for pull requests and pushes to main, including docs-only
 changes. The reusable CI workflow runs formatting, strict workspace Clippy,
 workspace tests, LLP validation, workflow linting and release-packaging tests.
-Native build jobs cover aarch64-darwin, x86_64-linux and aarch64-linux. Each builds
+Native Nix build jobs cover aarch64-darwin, x86_64-linux and aarch64-linux. Each builds
 the flake package, runs its packaged-binary smoke check and uploads a tar.gz
 archive plus an individual SHA-256 file as a short-lived workflow artifact.
 No private corpus, credentials, or evaluation output is needed.
 
+[Windows CI](../.github/workflows/ci.yml) transfers the same pinned
+flake inputs to native x64 and ARM64 MSVC runners. Each builds the locked
+Rust product and its native dependencies, runs platform tests and checks
+the PE architecture. Link the MSVC runtime statically for both targets and
+reject imports that would require a separate Visual C++ Redistributable.
+[Windows packaging](../scripts/windows_package.py)
+tests the executable extracted from the ZIP with a Unicode store path.
+Ship linn.exe, README and the same license notices as the Unix archives.
+
 Pushing a tag matching `v*` invokes the same checks through the release workflow.
 The tag must equal `v` plus the root Cargo.toml package version; Nix uses that
-same version. After every job passes, verify that exactly the three expected
+same version. After every job passes, verify that exactly the five expected
 platform archives are present and match their checksums. Publish them with
 SHA256SUMS and generated release notes. Assemble a draft first; publish only
 after every asset upload succeeds. A rerun may resume an existing draft, but

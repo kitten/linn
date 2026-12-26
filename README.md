@@ -88,8 +88,9 @@ Install with [Homebrew](https://github.com/kitten/homebrew-tap):
 brew install kitten/tap/linn
 ```
 
-Available for macOS 14+ on Apple silicon and Linux on ARM64 or x86_64.
-To install manually, download the latest [release](https://github.com/kitten/linn/releases/latest) and place the single-binary CLI in a folder on your `PATH`.
+Homebrew packages are available for macOS 14+ on Apple silicon and Linux on ARM64 or x86_64.
+
+For a manual install, download the archive for your platform from the latest [release](https://github.com/kitten/linn/releases/latest). On Windows, choose the x86_64 (x64) or ARM64 ZIP. Extract `linn.exe` (Windows) or `linn` (macOS and Linux) into a folder on your `PATH`.
 
 ### 2. Add system prompt
 

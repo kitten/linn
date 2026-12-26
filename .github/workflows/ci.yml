@@ -82,3 +82,110 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 14
+
+  windows-inputs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@0a0da11f76bfa89d9193817a437868f94cbf82dc # v31
+      - name: Resolve the flake's pinned build inputs
+        run: |
+          nix develop -c bash -eu <<'SCRIPT'
+            mkdir assets
+            cp "$LINN_MODEL/"* assets/
+            cp "$LINN_POS_TOKENIZER_BUILD" assets/english.bin
+          SCRIPT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-build-inputs
+          path: assets/
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+
+  windows:
+    needs: windows-inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TARGET: ${{ matrix.target }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      # Explicit --target keeps static CRT flags off host proc macros.
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: windows-build-inputs
+          path: assets
+      - name: Select native MSVC toolchain and private test directory
+        run: |
+          rustup toolchain install "1.97.1-$env:TARGET" --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=1.97.1-$env:TARGET" >> $env:GITHUB_ENV
+          "LINN_MODEL=$pwd\assets" >> $env:GITHUB_ENV
+          "LINN_POS_TOKENIZER_BUILD=$pwd\assets\english.bin" >> $env:GITHUB_ENV
+          $tmp = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\linn-tests"
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl = [Security.AccessControl.DirectorySecurity]::new()
+          $acl.SetSecurityDescriptorSddlForm("O:${sid}D:P(A;OICI;FA;;;${sid})")
+          Set-Acl -Path $tmp.FullName -AclObject $acl
+          foreach ($name in 'TMP','TEMP','LINN_TEST_TMPDIR') {
+            "$name=$($tmp.FullName)" >> $env:GITHUB_ENV
+          }
+      - name: Test native storage, publication, IPC and lifecycle
+        run: cargo test --target "$env:TARGET" --locked --no-fail-fast -p linn --test runtime --test store --test sync --test connection_lifetime
+      - name: Check Git provenance, Windows paths and PowerShell suggestions
+        run: |
+          cargo test --target "$env:TARGET" --locked -p linn --test git_context
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --target "$env:TARGET" --locked -p linn --lib --test cli -- cli::paths::scope_tests native_path::tests suggestions_quote_the_explicit_store
+      - name: Check pipe admission, delivery and protocol compatibility
+        run: |
+          cargo test --target "$env:TARGET" --locked -p linn --lib -- --test-threads=1 `
+            streamed_values_have_no_single_frame_record_limit published_owner_survives_missing_initiating_client `
+            admission_is_bounded_before_upload_and_control_bypasses_request_slots `
+            response_delivery_barrier_remains_held_until_a_stalled_stream_is_closed `
+            handshake_checks_compatibility_and_schema_but_keeps_legacy_control `
+            native_paths_round_trip_across_startup_handshake_and_file_input `
+            native_path_codec_rejects_foreign_encodings_and_retains_legacy_endpoint_shape
+      - name: Build native product
+        run: cargo build --target "$env:TARGET" --locked --release -p linn --bin linn
+      - name: Reject Visual C++ redistributable dependencies
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          $tool = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Host*\*\dumpbin.exe" | Select-Object -First 1
+          $imports = & $tool.FullName /dependents "target\$env:TARGET\release\linn.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $imports
+          if ($imports -match '(VCRUNTIME|MSVCP|CONCRT)[0-9].*\.dll') {
+            throw 'linn.exe requires the Visual C++ Redistributable'
+          }
+      - name: Package and exercise extracted executable
+        run: python scripts/windows_package.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linn-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 14
