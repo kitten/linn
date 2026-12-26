@@ -263,6 +263,7 @@ fn stdin_versions_original_bytes_and_secure_forget() {
     );
     assert!(cli(&db, &["add:forget", &id], None).status.success());
     assert!(cli(&db, &["index:check"], None).status.success());
+    assert!(cli(&db, &["daemon:stop"], None).status.success());
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     #[cfg(unix)]
@@ -298,6 +299,7 @@ fn damaged_index_has_maintenance_exit_code() {
     let result = cli(&path, &["index:check"], None);
     assert_eq!(result.status.code(), Some(3));
     assert!(result.stdout.is_empty());
+    assert!(cli(&path, &["daemon:stop"], None).status.success());
 }
 
 #[tokio::test]
@@ -384,6 +386,7 @@ fn cursor_replays_without_repeating_the_first_card() {
     );
     let next: Value = serde_json::from_slice(&next.stdout).unwrap();
     assert_ne!(first["cards"][0]["fetch"], next["cards"][0]["fetch"]);
+    assert!(cli(&db, &["daemon:stop"], None).status.success());
 }
 
 #[tokio::test]
@@ -428,6 +431,7 @@ async fn obsolete_algorithm_settings_cannot_change_ingest_or_search() {
         value
     };
     assert_eq!(normalize(&baseline.stdout), normalize(&actual.stdout));
+    assert!(cli(&db, &["daemon:stop"], None).status.success());
     let store = linn::store::Store::open(&db).await.unwrap();
     for table in ["pos_relations", "nav_trees"] {
         let mut rows = store
@@ -608,6 +612,7 @@ async fn git_email_attribution_is_captured_for_notes_documents_and_closes() {
     );
     std::fs::write(&config, "").unwrap();
     let unknown = write(&["add", "-", "--unscoped"], Some("No configured email."));
+    assert!(cli(&db, &["daemon:stop"], None).status.success());
     let mut store = linn::storage::Store::open(&db).await.unwrap();
     for rebuild in [false, true] {
         if rebuild {
@@ -688,6 +693,7 @@ fn reference_filters_share_execution_and_display_resolution() {
     }
     assert!(cli(&db, &["add:forget", &id], None).status.success());
     assert!(cli(&db, &["index:check"], None).status.success());
+    assert!(cli(&db, &["daemon:stop"], None).status.success());
 }
 
 #[tokio::test]
@@ -810,6 +816,7 @@ async fn writer_filters_list_search_and_replay_without_reassigning_unknowns() {
             assert!(page[key].as_array().is_none_or(Vec::is_empty));
         }
     }
+    assert!(cli(&db, &["daemon:stop"], None).status.success());
 }
 
 #[tokio::test]
