@@ -460,7 +460,11 @@ The [Windows runtime](../src/runtime/windows.rs) uses the process account SID,
 a local named pipe and the volume serial plus 128-bit file identifier.
 [Windows storage](../src/windows.rs) creates account-owned, protected DACLs.
 Validate existing directories and files through opened handles, including
-SQLite sidecars. Require inheritable file access for the account on the
+SQLite sidecars. An elevated SQLite process may create WAL, SHM and journal
+files owned by the built-in Administrators group. Accept that owner only on
+these sidecars and only with a single full-access grant to the current
+user SID in the validated private directory. Keep the account owner requirement for all other files
+and directories. Require inheritable file access for the account on the
 store parent. Reject shared access, hard-linked files and runtime reparse
 points. Never rewrite an existing directory's permissions. These checks
 also apply to explicit store locations.

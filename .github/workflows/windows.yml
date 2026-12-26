@@ -75,8 +75,6 @@ jobs:
           $acl = [Security.AccessControl.DirectorySecurity]::new()
           $acl.SetSecurityDescriptorSddlForm("O:${sid}D:P(A;OICI;FA;;;${sid})")
           Set-Acl -Path $tmp.FullName -AclObject $acl
-          $probe = New-Item -ItemType Directory -Path "$tmp/probe"
-          (Get-Acl $probe.FullName).Sddl
           foreach ($name in 'TMP','TEMP','LINN_TEST_TMPDIR') {
             "$name=$($tmp.FullName)" >> $env:GITHUB_ENV
           }

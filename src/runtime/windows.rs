@@ -38,9 +38,21 @@ pub fn resolve_store(path: &Path) -> Result<PathBuf> {
         match ancestor.canonicalize() {
             Ok(mut path) => {
                 path.extend(suffix.into_iter().rev());
-                if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::VerbatimDisk(_)|std::path::Prefix::Disk(_)))
-                    || path.file_name().is_none()
-                {
+                use std::path::{Component, Prefix};
+                let Some(Component::Prefix(prefix)) = path.components().next() else {
+                    return Err(Error::Invalid("missing drive prefix".into()));
+                };
+                let drive = match prefix.kind() {
+                    Prefix::VerbatimDisk(letter) | Prefix::Disk(letter) => letter,
+                    _ => return Err(Error::Invalid("store requires a local drive".into())),
+                };
+                use windows_sys::Win32::System::WindowsProgramming::{
+                    DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
+                };
+                let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+                let drive_type = unsafe { GetDriveTypeW(root.as_ptr()) };
+                if !matches!(drive_type, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK) || path.file_name().is_none()
+                    || path.components().any(|part|matches!(part,Component::Normal(name) if name.encode_wide().any(|unit|unit==u16::from(b':')))) {
                     return Err(Error::Invalid(
                         "store must name a local database file".into(),
                     ));

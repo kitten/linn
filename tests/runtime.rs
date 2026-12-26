@@ -4,6 +4,16 @@ use std::{
     path::PathBuf,
     process::{Command, Output, Stdio},
 };
+fn test_root() -> PathBuf {
+    if let Some(path) = std::env::var_os("LINN_TEST_TMPDIR") {
+        return path.into();
+    }
+    if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    }
+}
 struct Fixture {
     dir: tempfile::TempDir,
     db: PathBuf,
@@ -12,13 +22,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("lr-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| {
-                if cfg!(windows) {
-                    std::env::temp_dir().into_os_string()
-                } else {
-                    "/tmp".into()
-                }
-            }))
+            .tempdir_in(test_root())
             .unwrap();
         #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
@@ -106,13 +110,7 @@ fn concurrent_cold_start_and_cross_runtime_reconnect() {
     let id = json(&added)["record"].as_str().unwrap().to_owned();
     let other = tempfile::Builder::new()
         .prefix("lr-")
-        .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| {
-            if cfg!(windows) {
-                std::env::temp_dir().into_os_string()
-            } else {
-                "/tmp".into()
-            }
-        }))
+        .tempdir_in(test_root())
         .unwrap();
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -1091,7 +1089,11 @@ fn sync_timings_are_request_scoped_and_leave_json_intact() {
             command.env_remove("LINN_SYNC_TIMINGS");
         }
         let output = command.args(["sync", "--json"]).output().unwrap();
-        assert!(output.status.success());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["complete"], true);
         let stderr = String::from_utf8(output.stderr).unwrap();
