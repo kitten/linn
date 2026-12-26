@@ -10,8 +10,15 @@ Configure the harness the user asked about. The skill is only for setup. The sho
 ## Find the active environment
 
 1. Identify the harness from the user's request and the current session. In an editor or wrapper, identify the underlying agent. If ambiguous, ask which agent to configure. Configure only requested harnesses.
-2. Run `linn --version` in the agent's execution environment. If it fails, check command resolution and PATH there. Account for remote sessions, containers and different user accounts. If linn is missing, offer `brew install kitten/tap/linn` or the matching binary from [GitHub Releases](https://github.com/kitten/linn/releases/latest). Respect the user's package manager. Only install software when authorized. Recheck the version.
+2. Run `linn --version` in the agent's execution environment. If it fails, check command resolution and `PATH` there. Identify the OS and account the agent uses, including in WSL, containers and remote sessions. If linn is missing, offer the matching binary from [GitHub Releases](https://github.com/kitten/linn/releases/latest). On macOS and Linux, also offer `brew install kitten/tap/linn` if the user uses Homebrew. For native Windows, follow the steps below. Respect the user's package manager. Only install software when authorized. Recheck the version.
 3. Use personal instructions across projects unless the user requests project scope. For one project, check which repository instructions the harness loads, such as a root `AGENTS.md` for Cursor CLI. Explain when a change would affect teammates.
+
+### Native Windows installation
+
+1. Check **Settings → System → About → System type** on the Windows machine running the agent. Choose the release ZIP ending in `-windows-x86_64.zip` for x64 or `-windows-arm64.zip` for ARM64. For an agent running inside WSL, use the matching Linux archive instead.
+2. In PowerShell, run `Get-FileHash -Algorithm SHA256 -LiteralPath $zip` with `$zip` set to the downloaded ZIP path. Compare the hash with the entry for that exact filename in the same release's `SHA256SUMS`, ignoring letter case. Stop if the entry is missing or the hash differs.
+3. Extract the ZIP and find `linn.exe` inside the versioned folder. Place it in a user-owned directory already on the agent's `PATH`, or use `$env:LOCALAPPDATA\Programs\linn` and add that directory to the account's **User variables → Path**. Preserve existing entries. Restart the terminal or editor that launches the agent after changing `Path`.
+4. In the agent's PowerShell session, run `Get-Command linn -All` and `linn --version`. Confirm the intended executable resolves first and reports the expected version. If another copy or alias takes precedence, report the conflict before replacing anything.
 
 ## Locate the instructions
 
