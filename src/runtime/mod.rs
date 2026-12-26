@@ -5,6 +5,11 @@ mod mesh;
 mod mesh_driver;
 #[cfg(unix)]
 mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+#[cfg(windows)]
+pub(crate) use platform::resolve_store;
 mod protocol;
 mod wire;
 use crate::{
@@ -129,6 +134,7 @@ fn live_owner(location: &Location) -> Result<bool> {
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
+#[cfg(unix)]
 fn peer(stream: &Stream) -> Result<()> {
     if stream.peer_creds()?.euid() != Some(unsafe { libc::geteuid() }) {
         return Err(Error::Invalid(
@@ -137,7 +143,17 @@ fn peer(stream: &Stream) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(windows)]
+fn peer(stream: &Stream) -> Result<()> {
+    platform::peer(
+        stream
+            .peer_creds()?
+            .pid()
+            .ok_or_else(|| Error::Invalid("missing pipe peer".into()))?,
+    )
+}
 fn listener(path: &Path) -> Result<Listener> {
+    #[cfg(unix)]
     platform::check_socket(path)?;
     let options = ListenerOptions::new()
         .name(path.to_fs_name::<GenericFilePath>()?)
@@ -145,6 +161,11 @@ fn listener(path: &Path) -> Result<Listener> {
         .try_overwrite(false);
     #[cfg(target_os = "linux")]
     let options = options.mode(0o600);
+    #[cfg(windows)]
+    let options = {
+        use interprocess::os::windows::local_socket::ListenerOptionsExt;
+        options.security_descriptor(crate::windows::descriptor(false)?)
+    };
     let listener = options.create_tokio()?;
     #[cfg(target_os = "macos")]
     {
@@ -187,10 +208,12 @@ async fn connect_endpoint(location: &Location, ep: Endpoint, control: bool) -> R
         _ => Err(Error::Invalid("invalid daemon handshake".into())),
     }
 }
+#[cfg(unix)]
 struct ReadySocket {
     path: PathBuf,
     identity: (u64, u64),
 }
+#[cfg(unix)]
 impl Drop for ReadySocket {
     fn drop(&mut self) {
         if std::fs::symlink_metadata(&self.path)
@@ -204,17 +227,30 @@ impl Drop for ReadySocket {
     }
 }
 async fn launch(location: &Location, mesh_startup: bool) -> Result<()> {
+    #[cfg(unix)]
     let root = platform::socket_root()?;
+    #[cfg(unix)]
     let socket = root.join(format!("{}.sock", location.key));
+    #[cfg(unix)]
     platform::check_socket(&socket)?;
     let mut random = [0; 16];
+    #[cfg(unix)]
     File::open("/dev/urandom")?.read_exact(&mut random)?;
+    #[cfg(windows)]
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
     let token = random
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
+    #[cfg(unix)]
     let ready = root.join(format!("r-{}.sock", &token[..16]));
+    #[cfg(windows)]
+    let (socket, ready) = (
+        platform::pipe(&location.key)?,
+        platform::pipe(&format!("ready-{token}"))?,
+    );
     let accept = listener(&ready)?;
+    #[cfg(unix)]
     let ready_socket = ReadySocket {
         path: ready.clone(),
         identity: file_key(&std::fs::symlink_metadata(&ready)?),
@@ -233,6 +269,7 @@ async fn launch(location: &Location, mesh_startup: bool) -> Result<()> {
         token: token.clone(),
     };
     let config = STANDARD.encode(serde_json::to_vec(&bootstrap)?);
+    #[cfg(unix)]
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .arg("--__linn-bootstrap")
         .arg(config)
@@ -240,8 +277,16 @@ async fn launch(location: &Location, mesh_startup: bool) -> Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?;
+    #[cfg(windows)]
+    let child = platform::spawn(&config)?;
     let result = timeout(WAIT, async {
+        #[cfg(unix)]
         let mut stream = accept.accept().await?;
+        #[cfg(windows)]
+        let mut stream = tokio::select! {
+            stream=accept.accept()=>stream?,
+            result=platform::exited(&child)=>result?,
+        };
         peer(&stream)?;
         match wire::receive::<Frame>(&mut stream).await? {
             Frame::Ready {
@@ -259,8 +304,10 @@ async fn launch(location: &Location, mesh_startup: bool) -> Result<()> {
         Error::Invalid("daemon startup timed out; inspect daemon:status before retrying".into())
     });
     drop(accept);
+    #[cfg(unix)]
     drop(ready_socket);
     // The bootstrap's first parent exits promptly; reap it without waiting on the daemon.
+    #[cfg(unix)]
     if child.try_wait()?.is_none() {
         tokio::task::spawn_blocking(move || child.wait());
     }
@@ -684,12 +731,19 @@ async fn daemon(config: Bootstrap) -> Result<()> {
     if location.root != config.root || location.id != config.endpoint.identity {
         return Err(Error::Invalid("bootstrap store identity changed".into()));
     }
+    #[cfg(unix)]
     let root_guard = File::open(&location.root)?;
+    #[cfg(unix)]
     let root_identity = file_key(&root_guard.metadata()?);
+    #[cfg(windows)]
+    let root_identity = platform::handle_key(&crate::windows::inspect(&location.root, true)?)?;
     let owner = platform::private_file(&location.file("owner.lock"))?;
+    #[cfg(windows)]
+    let lock_identity = platform::handle_key(&owner)?;
     owner
         .try_lock()
         .map_err(|e| Error::Invalid(format!("daemon already owned: {e}")))?;
+    #[cfg(unix)]
     if let Ok(meta) = std::fs::symlink_metadata(&config.endpoint.path) {
         use std::os::unix::fs::FileTypeExt;
         if !meta.file_type().is_socket() {
@@ -701,13 +755,23 @@ async fn daemon(config: Bootstrap) -> Result<()> {
     }
     let owned_file = platform::file_identity(&location.path)?;
     let accept = listener(&config.endpoint.path)?;
+    #[cfg(unix)]
     let socket_identity = file_key(&std::fs::symlink_metadata(&config.endpoint.path)?);
+    #[cfg(unix)]
     let lock_identity = file_key(&owner.metadata()?);
-    let mut metadata = tempfile::NamedTempFile::new_in(&location.root)?;
-    metadata.write_all(&serde_json::to_vec(&config.endpoint)?)?;
-    metadata
-        .persist(location.file("endpoint"))
-        .map_err(|e| Error::Io(e.error))?;
+    #[cfg(windows)]
+    crate::windows::publish_endpoint(
+        &location.file("endpoint"),
+        &serde_json::to_vec(&config.endpoint)?,
+    )?;
+    #[cfg(unix)]
+    {
+        let mut metadata = tempfile::NamedTempFile::new_in(&location.root)?;
+        metadata.write_all(&serde_json::to_vec(&config.endpoint)?)?;
+        metadata
+            .persist(location.file("endpoint"))
+            .map_err(|e| Error::Io(e.error))?;
+    }
     // Readiness acknowledges the initiator, but ownership does not depend on
     // that client remaining alive. Other clients can use the published endpoint.
     if let Ok(mut ready) = Stream::connect(config.ready.to_fs_name::<GenericFilePath>()?).await {
@@ -752,6 +816,7 @@ async fn daemon(config: Bootstrap) -> Result<()> {
     });
     let (stop, stopping) = mpsc::channel(1);
     let identity = location.id.clone();
+    #[cfg(unix)]
     let socket = config.endpoint.path.clone();
     let requests = std::sync::Arc::new(Semaphore::new(64));
     let connections = std::sync::Arc::new(Semaphore::new(128));
@@ -777,7 +842,9 @@ async fn daemon(config: Bootstrap) -> Result<()> {
     let binding = dispatcher::Binding {
         root: root_identity,
         lock: lock_identity,
+        #[cfg(unix)]
         socket: socket_identity,
+        #[cfg(unix)]
         socket_path: socket.clone(),
         file: std::sync::Arc::new(std::sync::Mutex::new(owned_file)),
     };
@@ -830,6 +897,7 @@ async fn daemon(config: Bootstrap) -> Result<()> {
         .map_err(|error| Error::Invalid(format!("store reader failed: {error}")))??;
     let stop_reply = dispatched
         .map_err(|error| Error::Invalid(format!("store dispatcher failed: {error}")))??;
+    #[cfg(unix)]
     if std::fs::symlink_metadata(&socket)
         .ok()
         .as_ref()
@@ -847,6 +915,7 @@ async fn daemon(config: Bootstrap) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(unix)]
 fn file_key(meta: &std::fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
@@ -888,6 +957,8 @@ pub fn bootstrap() -> Option<i32> {
         // process remains resident. Anonymous request spools use our owned root.
         unsafe {
             std::env::set_var("TMPDIR", &config.root);
+            #[cfg(windows)]
+            std::env::set_var("TMP", &config.root);
         }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -932,6 +1003,7 @@ mod tests {
         assert!(wire::receive::<Frame>(&mut rx).await.is_err());
     }
     #[tokio::test]
+    #[cfg(unix)]
     async fn streamed_values_have_no_single_frame_record_limit() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new()
@@ -972,6 +1044,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    #[cfg(unix)]
     fn private_files_reject_symlinks_and_insecure_modes() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir().unwrap();
@@ -985,6 +1058,7 @@ mod tests {
         assert!(platform::private_file(&target).is_err());
     }
     #[test]
+    #[cfg(unix)]
     fn socket_keys_are_short_and_distinguish_routing_paths() {
         let a = platform::Identity {
             account: 1,
@@ -1000,6 +1074,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[cfg(unix)]
     async fn published_owner_survives_missing_initiating_client() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new()
@@ -1044,6 +1119,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn routing_missing_stores_and_dangling_aliases_never_creates_database() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("nested/store.db");
@@ -1058,6 +1134,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[cfg(unix)]
     async fn admission_is_bounded_before_upload_and_control_bypasses_request_slots() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new()
@@ -1106,6 +1183,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[cfg(unix)]
     async fn response_delivery_barrier_remains_held_until_a_stalled_stream_is_closed() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new()
@@ -1359,6 +1437,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn handshake_checks_compatibility_and_schema_but_keeps_legacy_control() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new()
@@ -1529,6 +1608,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn native_paths_round_trip_across_startup_handshake_and_file_input() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let path = PathBuf::from(OsStr::from_bytes(b"/native-\xff/path"));
@@ -1602,6 +1682,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn native_path_codec_rejects_foreign_encodings_and_retains_legacy_endpoint_shape() {
         assert!(
             serde_json::from_value::<crate::application::FileInput>(serde_json::json!({

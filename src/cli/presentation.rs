@@ -21,6 +21,21 @@ pub(super) fn command() -> &'static str {
     COMMAND.get().map(String::as_str).unwrap_or("linn")
 }
 
+#[cfg(windows)]
+fn shell_path(path: &std::path::Path) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    if let Some(text) = path.to_str().filter(|s| !s.chars().any(char::is_control)) {
+        return format!("'{}'", text.replace(char::from(39), "''"));
+    }
+    let units = path
+        .as_os_str()
+        .encode_wide()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>();
+    format!("(-join [char[]]({}))", units.join(","))
+}
+
+#[cfg(unix)]
 fn shell_path(path: &std::path::Path) -> String {
     if let Some(text) = path
         .to_str()
@@ -125,6 +140,25 @@ impl Presentation {
     }
 }
 
+#[cfg(unix)]
+fn supports_style(stream: impl IsTerminal) -> bool {
+    stream.is_terminal()
+}
+
+#[cfg(windows)]
+fn supports_style(stream: impl IsTerminal + std::os::windows::io::AsRawHandle) -> bool {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+    };
+    let mut mode = 0;
+    if unsafe { GetConsoleMode(stream.as_raw_handle(), &mut mode) } == 0 {
+        // MSYS and Cygwin terminals can be pipes rather than console buffers.
+        return stream.is_terminal();
+    }
+    let required = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    mode & required == required
+}
+
 pub(super) fn current() -> &'static Presentation {
     static POLICY: OnceLock<Presentation> = OnceLock::new();
     POLICY.get_or_init(|| {
@@ -134,8 +168,8 @@ pub(super) fn current() -> &'static Presentation {
             .take_while(|a| a != "--")
             .any(|a| a == "--json");
         Presentation::resolve(
-            std::io::stdout().is_terminal(),
-            std::io::stderr().is_terminal(),
+            supports_style(std::io::stdout()),
+            supports_style(std::io::stderr()),
             json,
             |key| std::env::var_os(key),
         )
@@ -145,6 +179,15 @@ pub(super) fn current() -> &'static Presentation {
 // Progress uses one-column Braille frames with fixed phase names and counts.
 // Native width inspection does not send escape queries or read terminal input.
 pub(super) fn stderr_columns() -> Option<usize> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::*;
+        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+        if unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &mut info) } != 0 {
+            let columns = info.srWindow.Right - info.srWindow.Left + 1;
+            return (columns > 1).then_some(columns as usize);
+        }
+    }
     #[cfg(unix)]
     {
         let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();

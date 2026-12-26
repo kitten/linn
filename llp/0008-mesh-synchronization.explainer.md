@@ -236,8 +236,9 @@ privately, and enforce secret-store privacy on the selected file and its own
 containing directory. A default store's parent is `$XDG_DATA_HOME/linn`, not
 the entire `$XDG_DATA_HOME` tree. Unsafe explicit store locations fail
 enrollment with a clear error rather than silently moving the store or changing
-another directory's permissions. These path rules describe the supported Unix runtime; they do not claim
-Windows mesh support.
+another directory's permissions. On Windows use the LocalAppData defaults from LLP 0004 and the SID,
+named pipe and private directory rules from LLP 0007. Validate the database
+and its sidecars before opening an enrolled store.
 
 ## Multiple accounts on one machine
 
@@ -2276,7 +2277,7 @@ firewall behavior or physically disconnected interfaces. Distinct-UID tests
 must separately verify private IPC/store access, independent lifecycle, XDG
 roots and shared-IP relay coexistence. Use isolated test environments; testing
 does not authorize creating accounts or changing permissions on an operator's
-live machine. Windows is outside the supported mesh runtime.
+live machine. Windows account isolation likewise requires separate tests with distinct SIDs.
 
 Keep coverage for immutable-byte/hash preservation, idempotence, permanent
 forget, cached-membership outage operation, signed revocation order and fork

@@ -21,3 +21,6 @@ pub mod diagnostics;
 
 mod native_path;
 mod reference;
+
+#[cfg(windows)]
+mod windows;

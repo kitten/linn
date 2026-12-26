@@ -7,7 +7,7 @@
 
 ## Runtime
 
-One native Rust binary uses Clap-derived arguments, typed errors, and separate parsing, execution and presentation. Results go to stdout; warnings, errors and opt-in diagnostics to stderr. Resolve paths in order: --store, LINN_STORE, store in $XDG_CONFIG_HOME/linn/config.toml, then $XDG_DATA_HOME/linn/store.db. Defaults are ~/.config and ~/.local/share. Relative XDG values are invalid, including when an explicit store is supplied. Never default to cwd.
+One native Rust binary uses Clap-derived arguments, typed errors, and separate parsing, execution and presentation. Results go to stdout; warnings, errors and opt-in diagnostics to stderr. On Unix resolve paths in order: --store, LINN_STORE, store in $XDG_CONFIG_HOME/linn/config.toml, then $XDG_DATA_HOME/linn/store.db. Defaults are ~/.config and ~/.local/share. Relative XDG values are invalid, including when an explicit store is supplied. Never default to cwd.
 
 Ordinary commands transparently connect to the per-store detached process in
 LLP 0007; the same binary contains the internal bootstrap, application API and
@@ -28,7 +28,11 @@ labels and replica operations all run in the daemon. The application owns
 execution, clocks, reference/cursor rules and typed results; the CLI owns
 text/JSON rendering and exit codes. Mesh network workers submit bounded store
 steps through the same dispatcher under LLP 0008.
-Native Windows delivery remains specified but unimplemented in LLP 0007.
+On Windows use the LocalAppData known folder. Resolve the store from
+`--store`, `LINN_STORE`, `store` in `<LocalAppData>/Linn/config.toml`, then
+`<LocalAppData>/Linn/store.db`. Reject relative nonempty XDG data, config and
+runtime values even with an explicit override. Absolute XDG values do not
+select Windows defaults. See LLP 0007 for account-private storage and IPC.
 
 Routine internal debug statistics, including POS projection publication counts
 and elapsed time, are not printed by default. Existing explicit timing and trace
@@ -124,7 +128,11 @@ Commands are in three groups. An agent that reads memory needs only the first.
      use `local:<canonical reported workdir>`. Otherwise, or if it has no workdir, use
      `local:<canonical common directory>`. Honor `core.worktree` for submodules and share
      this identity across linked worktrees.
-     Keep source paths relative to the active worktree's workdir.
+     Keep source paths relative to the active worktree's workdir. On Windows,
+     write local scope roots and repository-relative document paths with Git's
+     forward slashes and ordinary drive or UNC prefixes. Use native paths for
+     membership checks, IPC and file access. Preserve absolute paths outside
+     the checkout, supplied note citations and all existing envelopes.
 
   Scopes compare case-insensitively.
   Read scope with git2/libgit2 repository discovery and effective file configuration,
@@ -135,7 +143,8 @@ Commands are in three groups. An agent that reads memory needs only the first.
   handles both SHA-1 and SHA-256 repositories. There is one resolver and no Git-command fallback or persistent
   repository cache. Command-scoped configuration injected through GIT_CONFIG_COUNT
   or GIT_CONFIG_PARAMETERS does not supply caller scope; this limitation is accepted.
-  Repository-location and config-file environment overrides retain libgit2's support.
+  Repository-location and config-file environment overrides retain libgit2's support,
+  including discovery boundaries set by GIT_CEILING_DIRECTORIES.
   Source-path repository membership uses that same native discovery,
   not a `rev-parse` subprocess. Writer attribution also uses git2's file config,
   including worktree/includes and global/system precedence outside a repository.

@@ -573,8 +573,10 @@ mod tests {
 
     #[tokio::test]
     async fn failed_transport_suspension_preserves_pending_self_revocation() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = root.path().join("store.db");
         let mut app = Application::new(path.clone());
