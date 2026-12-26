@@ -1781,6 +1781,8 @@ async fn collect_initial(
             },
         }
     }
+    #[cfg(test)]
+    peer.initial_direct_peers.store(l1.len(), Ordering::Relaxed);
     Ok(InitialCollection {
         discovery: finished.unwrap(),
         data,

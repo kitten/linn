@@ -132,6 +132,8 @@ pub(crate) struct Peer {
     connection_idle: tokio::sync::Notify,
     readers: tokio::sync::Mutex<JoinSet<()>>,
     #[cfg(test)]
+    initial_direct_peers: AtomicUsize,
+    #[cfg(test)]
     replica_rounds: [AtomicUsize; 2],
     #[cfg(test)]
     delta_transfers: [AtomicUsize; 2],
@@ -267,6 +269,8 @@ impl Peer {
             roots_changed: tokio::sync::Notify::new(),
             connection_idle: tokio::sync::Notify::new(),
             readers: tokio::sync::Mutex::new(JoinSet::new()),
+            #[cfg(test)]
+            initial_direct_peers: AtomicUsize::new(0),
             #[cfg(test)]
             replica_rounds: std::array::from_fn(|_| AtomicUsize::new(0)),
             #[cfg(test)]
