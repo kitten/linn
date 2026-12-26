@@ -12,13 +12,22 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("lr-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
+            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| {
+                if cfg!(windows) {
+                    std::env::temp_dir().into_os_string()
+                } else {
+                    "/tmp".into()
+                }
+            }))
             .unwrap();
         #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         #[cfg(unix)]
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(unix)]
         let db = dir.path().join("store.db");
+        #[cfg(windows)]
+        let db = dir.path().join("private/store.db");
         Self { dir, db }
     }
     fn command(&self) -> Command {
@@ -97,7 +106,13 @@ fn concurrent_cold_start_and_cross_runtime_reconnect() {
     let id = json(&added)["record"].as_str().unwrap().to_owned();
     let other = tempfile::Builder::new()
         .prefix("lr-")
-        .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
+        .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| {
+            if cfg!(windows) {
+                std::env::temp_dir().into_os_string()
+            } else {
+                "/tmp".into()
+            }
+        }))
         .unwrap();
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -1089,4 +1104,106 @@ fn sync_timings_are_request_scoped_and_leave_json_intact() {
             assert!(stderr.is_empty(), "{stderr}");
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_owner_survives_clients_releases_locks_and_closes_handles() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::{JobObjects::IsProcessInJob, Threading::*},
+    };
+    let mut f = Fixture::new();
+    f.db = f.dir.path().join("Linn 雪").join("Store.db");
+    let record = json(&f.ok(
+        &["add", "-", "--json", "--unscoped"],
+        Some("A durable Windows publication.\n"),
+    ))["record"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let status = || json(&f.ok(&["daemon:status", "--json"], None));
+    let pid = status()["pid"].as_u64().unwrap() as u32;
+    let alias = f.db.canonicalize().unwrap().with_file_name("STORE.DB");
+    let output = Command::new(env!("CARGO_BIN_EXE_linn"))
+        .arg("--store")
+        .arg(alias)
+        .args(["daemon:status", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(json(&output)["pid"], pid);
+    // Use a handle to the authenticated fixture's owner throughout the crash test.
+    let process = unsafe {
+        let raw = OpenProcess(
+            PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        assert!(!raw.is_null());
+        OwnedHandle::from_raw_handle(raw)
+    };
+    let handle = process.as_raw_handle();
+    let handles = || {
+        let mut count = 0;
+        assert_ne!(unsafe { GetProcessHandleCount(handle, &mut count) }, 0);
+        count
+    };
+    let in_job = |h| {
+        let mut member = 0;
+        assert_ne!(
+            unsafe { IsProcessInJob(h, std::ptr::null_mut(), &mut member) },
+            0
+        );
+        member != 0
+    };
+    if in_job(unsafe { GetCurrentProcess() }) {
+        assert!(in_job(handle))
+    }
+    let before = handles();
+    for _ in 0..32 {
+        assert_eq!(status()["pid"], pid)
+    }
+    assert!(
+        handles() <= before + 8,
+        "control connections leaked handles"
+    );
+    assert_ne!(unsafe { TerminateProcess(handle, 99) }, 0);
+    assert_eq!(unsafe { WaitForSingleObject(handle, 10000) }, WAIT_OBJECT_0);
+    assert_eq!(status()["running"], false);
+    assert_eq!(
+        json(&f.ok(&["show", &record, "--all", "--json"], None))["text"],
+        "A durable Windows publication.\n"
+    );
+    f.ok(&["add:forget", &record], None);
+    f.ok(&["daemon:stop"], None);
+    let old = f.db.with_extension("old");
+    std::fs::rename(&f.db, &old).unwrap();
+    std::fs::remove_file(old).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rejects_public_store_parent_and_hard_links() {
+    let mut f = Fixture::new();
+    let dir = f.dir.path().join("private");
+    f.db = dir.join("store.db");
+    f.ok(&["daemon:status", "--json"], None);
+    assert!(!f.db.exists());
+    std::fs::write(&f.db, []).unwrap();
+    let alias = dir.join("alias");
+    std::fs::hard_link(&f.db, &alias).unwrap();
+    assert_eq!(f.run(&["list"], None).status.code(), Some(2));
+    std::fs::remove_file(alias).unwrap();
+    assert!(
+        Command::new("icacls.exe")
+            .arg(&dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let rejected = f.run(&["daemon:status"], None);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("private"));
 }

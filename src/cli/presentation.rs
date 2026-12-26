@@ -21,6 +21,21 @@ pub(super) fn command() -> &'static str {
     COMMAND.get().map(String::as_str).unwrap_or("linn")
 }
 
+#[cfg(windows)]
+fn shell_path(path: &std::path::Path) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    if let Some(text) = path.to_str().filter(|s| !s.chars().any(char::is_control)) {
+        return format!("'{}'", text.replace(char::from(39), "''"));
+    }
+    let units = path
+        .as_os_str()
+        .encode_wide()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>();
+    format!("(-join [char[]]({}))", units.join(","))
+}
+
+#[cfg(unix)]
 fn shell_path(path: &std::path::Path) -> String {
     if let Some(text) = path
         .to_str()
@@ -145,6 +160,15 @@ pub(super) fn current() -> &'static Presentation {
 // Progress uses one-column Braille frames with fixed phase names and counts.
 // Native width inspection does not send escape queries or read terminal input.
 pub(super) fn stderr_columns() -> Option<usize> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::*;
+        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+        if unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &mut info) } != 0 {
+            let columns = info.srWindow.Right - info.srWindow.Left + 1;
+            return (columns > 1).then_some(columns as usize);
+        }
+    }
     #[cfg(unix)]
     {
         let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();

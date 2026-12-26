@@ -94,17 +94,18 @@ pub fn descriptor(directory: bool) -> Result<SecurityDescriptor> {
     Ok(SecurityDescriptor::deserialize(&sddl)?)
 }
 
-fn validate(file: &File, dir: bool) -> Result<()> {
+fn validate(file: &File, dir: bool, path: &Path) -> Result<()> {
     let m = file.metadata()?;
-    let unsafe_acl = || {
-        Error::Invalid(
-            "Windows store and runtime objects must be private to the current account".into(),
-        )
+    let unsafe_acl = |reason: &str| {
+        Error::Invalid(format!(
+            "Windows store and runtime objects must be private to the current account ({reason}): {}",
+            path.display()
+        ))
     };
     if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || (if dir { !m.is_dir() } else { !m.is_file() })
     {
-        return Err(unsafe_acl());
+        return Err(unsafe_acl("wrong object type or reparse point"));
     }
     unsafe {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -134,7 +135,7 @@ fn validate(file: &File, dir: bool) -> Result<()> {
             || sid_string(owner)? != current_sid()?
             || (*acl).AceCount == 0
         {
-            return Err(unsafe_acl());
+            return Err(unsafe_acl("missing ACL or different owner"));
         }
         let mut inherited = false;
         for index in 0..(*acl).AceCount {
@@ -144,19 +145,19 @@ fn validate(file: &File, dir: bool) -> Result<()> {
             if u32::from((*ace).Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
                 || EqualSid(owner, (&raw mut (*ace).SidStart).cast()) == 0
             {
-                return Err(unsafe_acl());
+                return Err(unsafe_acl("unexpected access rule"));
             }
             let flags = u32::from((*ace).Header.AceFlags);
             inherited |= flags & OBJECT_INHERIT_ACE != 0 && flags & NO_PROPAGATE_INHERIT_ACE == 0;
         }
         if dir && !inherited {
-            return Err(unsafe_acl());
+            return Err(unsafe_acl("missing file inheritance"));
         }
     }
     Ok(())
 }
 
-fn open(path: &Path, dir: bool, create: bool) -> Result<File> {
+fn open(path: &Path, dir: bool, creation: Option<u32>) -> Result<File> {
     let sd = descriptor(dir)?;
     let attrs = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -165,20 +166,20 @@ fn open(path: &Path, dir: bool, create: bool) -> Result<File> {
     };
     let name =
         U16CString::from_os_str(path).map_err(|_| Error::Invalid("invalid Windows path".into()))?;
-    if dir && create && unsafe { CreateDirectoryW(name.as_ptr(), &attrs) } == 0 {
+    if dir && creation.is_some() && unsafe { CreateDirectoryW(name.as_ptr(), &attrs) } == 0 {
         let e = io::Error::last_os_error();
         if e.kind() != io::ErrorKind::AlreadyExists {
             return Err(e.into());
         }
     }
-    let file = if !dir && create {
+    let file = if let Some(disposition) = creation.filter(|_| !dir) {
         let raw = unsafe {
             CreateFileW(
                 name.as_ptr(),
                 GENERIC_READ | GENERIC_WRITE,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 &attrs,
-                OPEN_ALWAYS,
+                disposition,
                 FILE_FLAG_OPEN_REPARSE_POINT,
                 null_mut(),
             )
@@ -193,7 +194,7 @@ fn open(path: &Path, dir: bool, create: bool) -> Result<File> {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?
     };
-    validate(&file, dir)?;
+    validate(&file, dir, path)?;
     Ok(file)
 }
 pub fn private_dir(path: &Path) -> Result<File> {
@@ -203,13 +204,29 @@ pub fn private_dir(path: &Path) -> Result<File> {
     {
         private_dir(parent)?;
     }
-    open(path, true, true)
+    open(path, true, Some(OPEN_ALWAYS))
 }
 pub fn private_file(path: &Path) -> Result<File> {
-    open(path, false, true)
+    open(path, false, Some(OPEN_ALWAYS))
 }
 pub fn inspect(path: &Path, dir: bool) -> Result<File> {
-    open(path, dir, false)
+    open(path, dir, None)
+}
+pub fn publish_endpoint(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    // In an elevated process the default owner of a temporary file can be
+    // Administrators. Create with an explicit user SID before atomic rename.
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(io::Error::other)?;
+    let stage = path.with_extension(format!("{:032x}.tmp", u128::from_le_bytes(nonce)));
+    let mut file = open(&stage, false, Some(CREATE_NEW))?;
+    let result = file.write_all(bytes);
+    drop(file);
+    if let Err(e) = result.and_then(|_| std::fs::rename(&stage, path)) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e.into());
+    }
+    Ok(())
 }
 pub fn prepare_store(path: &Path) -> Result<()> {
     let parent = path

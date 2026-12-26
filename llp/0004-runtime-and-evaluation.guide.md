@@ -7,7 +7,7 @@
 
 ## Runtime
 
-One native Rust binary uses Clap-derived arguments, typed errors, and separate parsing, execution and presentation. Results go to stdout; warnings, errors and opt-in diagnostics to stderr. Resolve paths in order: --store, LINN_STORE, store in $XDG_CONFIG_HOME/linn/config.toml, then $XDG_DATA_HOME/linn/store.db. Defaults are ~/.config and ~/.local/share. Relative XDG values are invalid, including when an explicit store is supplied. Never default to cwd.
+One native Rust binary uses Clap-derived arguments, typed errors, and separate parsing, execution and presentation. Results go to stdout; warnings, errors and opt-in diagnostics to stderr. On Unix resolve paths in order: --store, LINN_STORE, store in $XDG_CONFIG_HOME/linn/config.toml, then $XDG_DATA_HOME/linn/store.db. Defaults are ~/.config and ~/.local/share. Relative XDG values are invalid, including when an explicit store is supplied. Never default to cwd.
 
 Ordinary commands transparently connect to the per-store detached process in
 LLP 0007; the same binary contains the internal bootstrap, application API and
@@ -28,7 +28,11 @@ labels and replica operations all run in the daemon. The application owns
 execution, clocks, reference/cursor rules and typed results; the CLI owns
 text/JSON rendering and exit codes. Mesh network workers submit bounded store
 steps through the same dispatcher under LLP 0008.
-Native Windows delivery remains specified but unimplemented in LLP 0007.
+On Windows use the LocalAppData known folder. Resolve the store from
+`--store`, `LINN_STORE`, `store` in `<LocalAppData>/Linn/config.toml`, then
+`<LocalAppData>/Linn/store.db`. Reject relative nonempty XDG data, config and
+runtime values even with an explicit override. Absolute XDG values do not
+select Windows defaults. See LLP 0007 for account-private storage and IPC.
 
 Routine internal debug statistics, including POS projection publication counts
 and elapsed time, are not printed by default. Existing explicit timing and trace
@@ -544,20 +548,36 @@ cross-device or cross-account interoperability.
 GitHub Actions runs CI for pull requests and pushes to main, including docs-only
 changes. The reusable CI workflow runs formatting, strict workspace Clippy,
 workspace tests, LLP validation, workflow linting and release-packaging tests.
-Native build jobs cover aarch64-darwin, x86_64-linux and aarch64-linux. Each builds
+Native Nix build jobs cover aarch64-darwin, x86_64-linux and aarch64-linux. Each builds
 the flake package, runs its packaged-binary smoke check and uploads a tar.gz
 archive plus an individual SHA-256 file as a short-lived workflow artifact.
 No private corpus, credentials, or evaluation output is needed.
 
+[Windows CI](../.github/workflows/windows.yml) transfers the same pinned
+flake inputs to native x64 and ARM64 MSVC runners. Each builds the locked
+Rust product and its native dependencies, runs platform tests and checks
+the PE architecture. [Windows packaging](../scripts/windows_package.py)
+tests the executable extracted from the ZIP with a Unicode store path.
+Ship linn.exe, README and the same license notices as the Unix archives.
+
 Pushing a tag matching `v*` invokes the same checks through the release workflow.
 The tag must equal `v` plus the root Cargo.toml package version; Nix uses that
-same version. After every job passes, verify that exactly the three expected
+same version. After every job passes, verify that exactly the five expected
 platform archives are present and match their checksums. Publish them with
 SHA256SUMS and generated release notes. Assemble a draft first; publish only
 after every asset upload succeeds. A rerun may resume an existing draft, but
 refuses to replace an already published release. Versions with a prerelease
 suffix publish as prereleases. Creating a local tag alone does not trigger
 GitHub; the tag must reach the remote.
+
+The [one-time Windows supplement](../.github/workflows/supplement-windows.yml)
+is limited to v1.0.0. Require the selected revision to match the dispatch SHA
+and descend from the unchanged tag. Verify the original three archive digests
+against the frozen manifest and both native ZIP checksums before publication.
+[Stage the new manifest](../scripts/supplement_windows.py) alongside the
+original until verified. Preserve the original archives and record the exact
+Windows source commit in the existing release notes. Never retag or create
+another release for this operation.
 
 Archives contain only the executable, README and the three required license
 notice files under one versioned platform directory. Do not archive a checkout,

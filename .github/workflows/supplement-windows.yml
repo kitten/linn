@@ -1,0 +1,41 @@
+name: Supplement v1.0.0 with Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full Windows port commit SHA (must equal the selected branch head)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: release-refs/tags/v1.0.0
+
+jobs:
+  checks:
+    if: github.repository == 'kitten/linn' && inputs.revision == github.sha
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: v1.0.0
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: linn-*-pc-windows-msvc
+          path: dist
+          merge-multiple: true
+      - name: Verify original assets and append Windows builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/supplement_windows.py dist --publish

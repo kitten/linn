@@ -12,9 +12,7 @@ models and reusable store resources across CLI invocations. The CLI, runtime and
 library callers share a typed application API. Keep one native Rust product binary and local-file libSQL as
 the only persistent store.
 
-The Unix implementation follows this contract. Native Windows delivery is
-specified separately below and remains unimplemented; no Windows support is
-claimed. LLP 0000 and LLP 0004 include this local daemon; LLP 0008 owns replication
+The Unix and Windows adapters follow the same application contract. LLP 0000 and LLP 0004 include this local daemon; LLP 0008 owns replication
 and mesh synchronization.
 There is no foreground `linn serve` command, manual startup requirement or
 supervisor configuration to install.
@@ -96,15 +94,13 @@ imports merely because input now crosses IPC.
 
 ## Selected platform stack
 
-Use `interprocess` with its Tokio adapter for reconnectable local IPC. The
-implemented backends target Linux and macOS; its Windows backend is the selected
-transport for the subsequent native Windows delivery. Use `daemonize-next` for Unix detachment in a fresh internal
+Use `interprocess` with its Tokio adapter for reconnectable local IPC. Use Unix sockets on
+Linux and macOS and named pipes on Windows. Use `daemonize-next` for Unix detachment in a fresh internal
 bootstrap. Use `windows-sys` for Windows process creation, token/ACL operations
-and file identity. Use `directories::BaseDirs::data_local_dir` for the Windows
+and file identity. Use `SHGetKnownFolderPath` with `FOLDERID_LocalAppData` for the Windows
 local known folder, and std file locks for ownership. Keep these behind small
 runtime modules; application requests and execution remain platform-independent.
-Commit resolved dependency versions in Cargo.lock when implementing. The inspected
-releases are interprocess 2.4.8, daemonize-next 0.1.0 and directories 6.0.0.
+Commit resolved dependency versions in Cargo.lock.
 The Unix binary adds only interprocess and daemonize-next plus libc. Tokio is
 pinned at least 1.54: interprocess 2.4.8 uses AsyncFd::register_with_interest,
 which does not compile with the former 1.53.1 lockfile entry.
@@ -460,18 +456,23 @@ response is delivered, using a new consistent snapshot and clock as applicable.
 
 ## Windows delivery boundary
 
-Ship Linux and macOS first. The shared API/protocol and selected IPC stack support
-a Windows adapter, but native Windows product support is a separate delivery
-with these fixed requirements:
+The [Windows runtime](../src/runtime/windows.rs) uses the process account SID,
+a local named pipe and the volume serial plus 128-bit file identifier.
+[Windows storage](../src/windows.rs) creates account-owned, protected DACLs.
+Validate existing directories and files through opened handles, including
+SQLite sidecars. Require inheritable file access for the account on the
+store parent. Reject shared access, hard-linked files and runtime reparse
+points. Never rewrite an existing directory's permissions. These checks
+also apply to explicit store locations.
 
-- Replace unconditional Unix filesystem imports in
+- Use private creation helpers in
   [store opening](../src/storage/mod.rs) and
-  [sync storage](../src/storage/sync.rs) with platform-private creation helpers.
+  [sync storage](../src/storage/sync.rs) before opening libSQL.
   Windows uses account-restricted ACLs and validates existing files/directories.
 - Windows store and config defaults are `<LocalAppData>/Linn/store.db` and
   `<LocalAppData>/Linn/config.toml`. Preserve explicit flag, LINN_STORE and config
   precedence; validate supplied XDG values as in LLP 0004, without using XDG
-  defaults for Windows. Update LLP 0004 with these defaults when implementing.
+  defaults for Windows.
 - Resolve routing aliases without client database creation, and use daemon-side
   native file identity checks for drive casing, junctions, symlinks and
   extended-length paths. Unicode and space-containing paths remain supported;
@@ -479,7 +480,7 @@ with these fixed requirements:
 - Git provenance uses bundled git2; there is no Git CLI runtime dependency.
   Peer transport is governed by LLP 0008. Do not add an OpenSSH installation or
   remote-shell requirement to native Windows delivery.
-- Add native Windows MSVC build/test/release coverage beside the existing
+- Maintain native Windows MSVC build/test/release coverage beside the existing
   [CI](../.github/workflows/ci.yml) and
   [release workflow](../.github/workflows/release.yml). Package the same embedded
   model/POS assets and notices with linn.exe. Build vendored libSQL with its

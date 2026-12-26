@@ -9,7 +9,7 @@ fn rec(id: &str, body: &str, path: Option<&str>) -> Record {
 #[tokio::test]
 async fn filename_promotion_and_forget_survive_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("store.db");
+    let path = dir.path().join("private/store.db");
     let mut store = Store::build(
         &path,
         vec![
@@ -55,7 +55,7 @@ async fn filename_promotion_and_forget_survive_reopen() {
 async fn identifiers_and_two_porter_tokenizers_stay_distinct() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::build(
-        &dir.path().join("store.db"),
+        &dir.path().join("private/store.db"),
         vec![
             rec("heading", "# MEM KEY\nordinary ordering body", None),
             rec("body", "MEM_KEY body and foo-bar", None),
@@ -77,7 +77,7 @@ async fn identifiers_and_two_porter_tokenizers_stay_distinct() {
 #[tokio::test]
 async fn forgetting_a_close_keeps_projection_until_rebuild() {
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("store.db");
+    let path = tmp.path().join("private/store.db");
     let target = rec("target", "Original claim.", None);
     let close:Record=serde_json::from_value(serde_json::json!({"id":"close","body":"","state":"accepted","close":{"target":"target","reason":"expire","replacement":null}})).unwrap();
     let mut store = Store::build(&path, vec![target, close]).await.unwrap();
@@ -104,7 +104,7 @@ async fn shared_body_hash_prefers_the_callers_scope_case_insensitively() {
     mine.scope = Some("Kitten/Linn".into());
     let other = rec("a", "The same immutable body.", None);
     let hash = mine.body_hash();
-    let store = Store::build(&tmp.path().join("store.db"), vec![other, mine])
+    let store = Store::build(&tmp.path().join("private/store.db"), vec![other, mine])
         .await
         .unwrap();
     assert_eq!(

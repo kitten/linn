@@ -75,11 +75,13 @@ jobs:
           $acl = [Security.AccessControl.DirectorySecurity]::new()
           $acl.SetSecurityDescriptorSddlForm("O:${sid}D:P(A;OICI;FA;;;${sid})")
           Set-Acl -Path $tmp.FullName -AclObject $acl
+          $probe = New-Item -ItemType Directory -Path "$tmp/probe"
+          (Get-Acl $probe.FullName).Sddl
           foreach ($name in 'TMP','TEMP','LINN_TEST_TMPDIR') {
             "$name=$($tmp.FullName)" >> $env:GITHUB_ENV
           }
       - name: Test native storage, publication, IPC and lifecycle
-        run: cargo test --locked -p linn --test runtime --test store --test sync --test connection_lifetime
+        run: cargo test --locked --no-fail-fast -p linn --test runtime --test store --test sync --test connection_lifetime
       - name: Build native product
         run: cargo build --locked --release -p linn --bin linn
       - name: Package and exercise extracted executable

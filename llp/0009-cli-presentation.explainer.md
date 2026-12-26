@@ -72,7 +72,9 @@ cancellation; input echo is not evidence that stderr received a newline. Never
 attach a diagnostic or follow-up instruction to a partially written prompt.
 
 When invoked with an explicit store, include its shell-quoted path in
-pagination and local recovery commands. Keep instructions for a different
+pagination and local recovery commands. On Windows target PowerShell,
+doubling embedded single quotes inside single-quoted paths. Read the visible
+console width from the stderr handle when available. Keep instructions for a different
 installation independent of local paths.
 
 Human sync progress shows receiving/sharing phases without traversal rounds,

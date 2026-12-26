@@ -759,11 +759,19 @@ async fn daemon(config: Bootstrap) -> Result<()> {
     let socket_identity = file_key(&std::fs::symlink_metadata(&config.endpoint.path)?);
     #[cfg(unix)]
     let lock_identity = file_key(&owner.metadata()?);
-    let mut metadata = tempfile::NamedTempFile::new_in(&location.root)?;
-    metadata.write_all(&serde_json::to_vec(&config.endpoint)?)?;
-    metadata
-        .persist(location.file("endpoint"))
-        .map_err(|e| Error::Io(e.error))?;
+    #[cfg(windows)]
+    crate::windows::publish_endpoint(
+        &location.file("endpoint"),
+        &serde_json::to_vec(&config.endpoint)?,
+    )?;
+    #[cfg(unix)]
+    {
+        let mut metadata = tempfile::NamedTempFile::new_in(&location.root)?;
+        metadata.write_all(&serde_json::to_vec(&config.endpoint)?)?;
+        metadata
+            .persist(location.file("endpoint"))
+            .map_err(|e| Error::Io(e.error))?;
+    }
     // Readiness acknowledges the initiator, but ownership does not depend on
     // that client remaining alive. Other clients can use the published endpoint.
     if let Ok(mut ready) = Stream::connect(config.ready.to_fs_name::<GenericFilePath>()?).await {
