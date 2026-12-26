@@ -62,7 +62,11 @@ linn --help
 A notebook of memories is only useful if your agent can find what it needs, as it needs it. If search misses it, the agent repeats the work; if it returns the wrong note, the agent acts on it.
 linn's search aims to put the right note first, never return closed or superseded notes, and say plainly when nothing matches, so the agent knows to stop looking.
 
-![Diagram of linn's search pipeline in five phases: the query is rewritten and parsed, matched by exact and stemmed BM25 full-text search with a part-of-speech word-pair bonus, assembled into a tiered first page (with query rewrites and embedding neighbours when it's empty, plus filename matches), refined by lexical and vector competition, passage selection and an eligibility filter, then returned as up to five results with related pointers, or as "Nothing qualified." with near-miss hints.](./evals/docs/search-algorithm.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./evals/docs/search-algorithm-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./evals/docs/search-algorithm.png">
+  <img alt="How linn search works, in five phases. Query: rewrite identifier suffixes and camelCase, then parse filters and phrases. Match: exact and stemmed FTS5 + BM25L, with a bonus for ordered POS word pairs. Page: a tiered first page of up to five results, filled with vector results if short; if empty, query rewrites and vector search try embedding neighbours and keep the first hit; a named file's match comes first. Refine: lexical and vector competition, passage selection, and removal of closed, superseded or expired notes. Output: up to five results, related pointers, and search:more, show or show:outline; otherwise Nothing qualified. with near-miss hints. Uses the local SSE v2 embedding model, with no network calls." src="./evals/docs/search-algorithm.png">
+</picture>
 
 **Match.** linn runs two BM25 full-text searches, one on exact words and one on stemmed words, so "caching" also matches "cache". Full-text search comes first because most queries contain a specific name or phrase, which exact matching finds reliably. Part-of-speech (POS) word pairs add a bonus when a note uses the query's words in order. A note must contain every name and about half of the other words. Matches are grouped into tiers first, then sorted by score: whole phrase, every word, then the rest. Notes from the current repository rank above other repositories' notes, which stay searchable.
 
