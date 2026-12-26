@@ -126,11 +126,8 @@ pub fn scope() -> Option<String> {
     scope_in(&repository().ok()?)
 }
 fn repository() -> std::result::Result<git2::Repository, git2::Error> {
-    git2::Repository::open_ext(
-        ".",
-        git2::RepositoryOpenFlags::FROM_ENV,
-        None::<&std::ffi::OsStr>,
-    )
+    // open_ext with an empty directory list masks GIT_CEILING_DIRECTORIES.
+    git2::Repository::open_from_env()
 }
 fn workdir() -> Option<PathBuf> {
     repository().ok()?.workdir()?.canonicalize().ok()

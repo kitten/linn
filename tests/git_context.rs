@@ -410,9 +410,13 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
     std::fs::create_dir(&bare).unwrap();
     git(&bare, &["init", "--bare", "-q"]);
     check(&bare, &db, &[], None).await;
-    // The scratch directory can itself be nested in the project checkout.
-    let ceiling = root.parent().unwrap().to_str().unwrap();
-    check(root, &db, &[("GIT_CEILING_DIRECTORIES", ceiling)], None).await;
+    // Exercise discovery boundaries even when the system temp directory is outside Git.
+    let ceiling = repo.join("scratch");
+    let nested = ceiling.join("child");
+    std::fs::create_dir_all(&nested).unwrap();
+    check(&nested, &db, &[], Some("group/origin")).await;
+    let env = [("GIT_CEILING_DIRECTORIES", ceiling.to_str().unwrap())];
+    check(&nested, &db, &env, None).await;
 }
 
 #[tokio::test]

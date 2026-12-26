@@ -143,7 +143,8 @@ Commands are in three groups. An agent that reads memory needs only the first.
   handles both SHA-1 and SHA-256 repositories. There is one resolver and no Git-command fallback or persistent
   repository cache. Command-scoped configuration injected through GIT_CONFIG_COUNT
   or GIT_CONFIG_PARAMETERS does not supply caller scope; this limitation is accepted.
-  Repository-location and config-file environment overrides retain libgit2's support.
+  Repository-location and config-file environment overrides retain libgit2's support,
+  including discovery boundaries set by GIT_CEILING_DIRECTORIES.
   Source-path repository membership uses that same native discovery,
   not a `rev-parse` subprocess. Writer attribution also uses git2's file config,
   including worktree/includes and global/system precedence outside a repository.
