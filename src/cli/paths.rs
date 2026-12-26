@@ -4,6 +4,7 @@ use std::{
     env,
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
 fn xdg(key: &str, fallback: &str) -> Result<PathBuf> {
     if let Some(path) = env::var_os(key).filter(|v| !v.is_empty()) {
         let path = PathBuf::from(path);
@@ -18,15 +19,30 @@ fn xdg(key: &str, fallback: &str) -> Result<PathBuf> {
 }
 pub fn store_path(explicit: Option<PathBuf>) -> Result<PathBuf> {
     // Validate supplied XDG values even when a higher-precedence path wins.
+    #[cfg(unix)]
     let data = xdg("XDG_DATA_HOME", ".local/share")?;
+    #[cfg(unix)]
     let config = xdg("XDG_CONFIG_HOME", ".config")?;
+    #[cfg(windows)]
+    for key in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"] {
+        if let Some(path) = env::var_os(key).filter(|v| !v.is_empty())
+            && !Path::new(&path).is_absolute()
+        {
+            return Err(Error::Invalid(format!("{key} must be absolute")));
+        }
+    }
     if let Some(path) = explicit {
         return Ok(path);
     }
     if let Some(path) = env::var_os("LINN_STORE") {
         return Ok(path.into());
     }
-    let config = config.join("linn/config.toml");
+    #[cfg(unix)]
+    let (config, data) = (config.join("linn/config.toml"), data.join("linn"));
+    #[cfg(windows)]
+    let data = crate::windows::local_data()?;
+    #[cfg(windows)]
+    let config = data.join("config.toml");
     if config.exists() {
         let value: toml::Value = toml::from_str(&std::fs::read_to_string(&config)?)
             .map_err(|e| Error::Invalid(format!("{}: {e}", config.display())))?;
@@ -34,7 +50,7 @@ pub fn store_path(explicit: Option<PathBuf>) -> Result<PathBuf> {
             return Ok(PathBuf::from(path));
         }
     }
-    Ok(data.join("linn/store.db"))
+    Ok(data.join("store.db"))
 }
 pub fn writer_email() -> Option<String> {
     let config = match repository() {

@@ -2106,6 +2106,7 @@ dependencies = [
  "fancy-regex 0.5.0",
  "fst",
  "futures-util",
+ "getrandom 0.4.3",
  "git2",
  "half",
  "interprocess",
@@ -2136,6 +2137,8 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

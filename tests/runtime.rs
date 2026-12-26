@@ -14,7 +14,9 @@ impl Fixture {
             .prefix("lr-")
             .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
             .unwrap();
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
+        #[cfg(unix)]
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("store.db");
         Self { dir, db }
@@ -97,7 +99,9 @@ fn concurrent_cold_start_and_cross_runtime_reconnect() {
         .prefix("lr-")
         .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
         .unwrap();
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     std::fs::set_permissions(other.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let o = f
         .command()
@@ -143,6 +147,7 @@ fn parent_pipes_close_and_external_publication_reopens() {
     f.ok(&["daemon:stop"], None);
 }
 #[test]
+#[cfg(unix)]
 fn invalid_runtime_starts_no_owner_and_invalid_import_creates_no_database() {
     let f = Fixture::new();
     let missing = f.dir.path().join("invalid-import.db");
@@ -198,6 +203,7 @@ fn invalid_runtime_starts_no_owner_and_invalid_import_creates_no_database() {
     );
 }
 #[test]
+#[cfg(unix)]
 fn alias_and_removed_endpoint_never_create_parallel_owners() {
     let f = Fixture::new();
     assert_eq!(f.run(&["list", "--json"], None).status.code(), Some(1));
@@ -283,6 +289,7 @@ async fn application_and_ipc_search_pages_match() {
 }
 
 #[test]
+#[cfg(unix)]
 fn diagnostics_belong_to_the_request_and_compatibility_mismatch_is_rejected() {
     let f = Fixture::new();
     let first = f
@@ -336,6 +343,7 @@ fn diagnostics_belong_to_the_request_and_compatibility_mismatch_is_rejected() {
 }
 
 #[test]
+#[cfg(unix)]
 fn crash_releases_ownership_and_stale_non_socket_is_preserved() {
     let f = Fixture::new();
     assert_eq!(f.run(&["list", "--json"], None).status.code(), Some(1));
@@ -385,7 +393,9 @@ fn crash_releases_ownership_and_stale_non_socket_is_preserved() {
 }
 
 #[test]
+#[cfg(unix)]
 fn resident_reads_work_when_cli_cannot_open_database() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     if unsafe { libc::geteuid() } == 0 {
         return;
@@ -582,6 +592,7 @@ fn control_remains_responsive_while_store_waits_on_an_external_sqlite_lock() {
 }
 
 #[test]
+#[cfg(unix)]
 fn daemon_closes_inherited_high_descriptor_without_holding_caller_pipe_open() {
     use std::{
         io::Read,
@@ -807,6 +818,7 @@ fn ordinary_queries_do_not_require_client_temporary_files() {
 }
 
 #[test]
+#[cfg(unix)]
 fn non_utf8_store_path_returns_a_regular_error_without_starting_an_owner() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let f = Fixture::new();
@@ -839,6 +851,7 @@ fn non_utf8_runtime_source_and_repository_paths_work_end_to_end() {
     let f = Fixture::new();
     let runtime = f.dir.path().join(OsStr::from_bytes(b"r-\xff"));
     std::fs::create_dir(&runtime).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
     let repository = f.dir.path().join(OsStr::from_bytes(b"repo-\xff"));
     git2::Repository::init(&repository).unwrap();
@@ -870,6 +883,7 @@ fn non_utf8_runtime_source_and_repository_paths_work_end_to_end() {
 
 // Exercise the existing lifecycle framing with an owner from before release
 // reporting, or with deliberately different release/capability metadata.
+#[cfg(unix)]
 fn older_owner(
     f: &Fixture,
     reported: Option<serde_json::Value>,
@@ -979,6 +993,7 @@ fn older_owner(
 }
 
 #[test]
+#[cfg(unix)]
 fn upgrades_replace_legacy_and_older_owners_before_sending_writes() {
     for reported in [
         None,
@@ -1030,6 +1045,7 @@ fn upgrades_replace_legacy_and_older_owners_before_sending_writes() {
 }
 
 #[test]
+#[cfg(unix)]
 fn newer_or_unknown_owners_are_not_replaced_even_with_stale_metadata() {
     for runtime in [
         serde_json::json!({"release":"999.0.0","compatibility":6,"schema":linn::storage::SCHEMA_VERSION}),

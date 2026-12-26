@@ -282,22 +282,27 @@ pub struct Replica {
 }
 impl Replica {
     pub async fn open(path: &Path) -> Result<Self> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
-        }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
+        #[cfg(windows)]
+        crate::windows::prepare_store(path)?;
+        #[cfg(unix)]
         {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            }
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         let database = Builder::new_local(path).build().await?;
         let db = database.connect()?;
@@ -2421,15 +2426,20 @@ mod schema_tests {
                 let _filling: Vec<_> = (64..96).map(|n| item(&format!("crash-{n:03}"))).collect();
                 // No destructors or graceful SQLite close: the second group is
                 // staged inside its transaction and the third exists only in RAM.
+                #[cfg(windows)]
+                std::process::exit(99);
+                #[cfg(unix)]
                 unsafe {
                     libc::kill(libc::getpid(), libc::SIGKILL);
                 }
+                #[cfg(unix)]
                 unreachable!("SIGKILL must terminate the crash fixture");
             });
     }
 
     #[tokio::test]
     async fn process_crash_recovers_committed_staging_and_refetches_two_groups_idempotently() {
+        #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("crash.db");
@@ -2442,6 +2452,9 @@ mod schema_tests {
             .env("LINN_GROUP_CRASH_STORE", &path)
             .output()
             .unwrap();
+        #[cfg(windows)]
+        assert_eq!(output.status.code(), Some(99));
+        #[cfg(unix)]
         assert_eq!(
             output.status.signal(),
             Some(libc::SIGKILL),

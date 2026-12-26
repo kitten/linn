@@ -228,7 +228,9 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
         "#!/bin/sh\n: > \"$GIT_CALL_LOG\"\nexit 42\n",
     )
     .unwrap();
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     std::fs::set_permissions(fake.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
     let output = command(env!("CARGO_BIN_EXE_linn"), &repo, &[])
         .arg("--store")
@@ -462,11 +464,13 @@ async fn file_source_ref_reuses_body_hash_without_git_commands() {
     }
 }
 async fn file_input_case(format: &str) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::Builder::new()
         .prefix("lgi-")
         .tempdir_in("/tmp")
         .unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -496,6 +500,7 @@ async fn file_input_case(format: &str) {
         ),
     )
     .unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let cli = |cwd: &Path| {

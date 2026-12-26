@@ -1,0 +1,94 @@
+name: Windows
+
+on:
+  push:
+    branches: [windows-support]
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@0a0da11f76bfa89d9193817a437868f94cbf82dc # v31
+      - name: Resolve the flake's pinned build inputs
+        run: |
+          nix develop -c bash -eu <<'SCRIPT'
+            mkdir assets
+            cp "$LINN_MODEL/"* assets/
+            cp "$LINN_POS_TOKENIZER_BUILD" assets/english.bin
+          SCRIPT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-build-inputs
+          path: assets/
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+  native:
+    needs: assets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TARGET: ${{ matrix.target }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: windows-build-inputs
+          path: assets
+      - name: Select native MSVC toolchain and private test directory
+        run: |
+          rustup toolchain install "1.97.1-$env:TARGET" --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=1.97.1-$env:TARGET" >> $env:GITHUB_ENV
+          "LINN_MODEL=$pwd\assets" >> $env:GITHUB_ENV
+          "LINN_POS_TOKENIZER_BUILD=$pwd\assets\english.bin" >> $env:GITHUB_ENV
+          $tmp = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\linn-tests"
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl = [Security.AccessControl.DirectorySecurity]::new()
+          $acl.SetSecurityDescriptorSddlForm("O:${sid}D:P(A;OICI;FA;;;${sid})")
+          Set-Acl -Path $tmp.FullName -AclObject $acl
+          foreach ($name in 'TMP','TEMP','LINN_TEST_TMPDIR') {
+            "$name=$($tmp.FullName)" >> $env:GITHUB_ENV
+          }
+      - name: Test native storage, publication, IPC and lifecycle
+        run: cargo test --locked -p linn --test runtime --test store --test sync --test connection_lifetime
+      - name: Build native product
+        run: cargo build --locked --release -p linn --bin linn
+      - name: Package and exercise extracted executable
+        run: python scripts/windows_package.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linn-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 14

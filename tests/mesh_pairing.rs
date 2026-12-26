@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Detached CLI pairing; fixtures use independent stores under one test UID.
 use std::{
     io::Write,

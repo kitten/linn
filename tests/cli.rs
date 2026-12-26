@@ -263,7 +263,9 @@ fn stdin_versions_original_bytes_and_secure_forget() {
     );
     assert!(cli(&db, &["add:forget", &id], None).status.success());
     assert!(cli(&db, &["index:check"], None).status.success());
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(db).unwrap().permissions().mode() & 0o777,
         0o600
@@ -359,10 +361,12 @@ fn cursor_replays_without_repeating_the_first_card() {
     assert!(next.status.success());
     let repeated = cli(&db, &["search:more", cursor, "--json"], None);
     assert_eq!(next.stdout, repeated.stdout);
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let git = tmp.path().join("git");
     let log = tmp.path().join("git-called");
     std::fs::write(&git, "#!/bin/sh\n: > \"$GIT_CALL_LOG\"\nexit 1\n").unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
     let replay = Command::new(env!("CARGO_BIN_EXE_linn"))
         .arg("--store")

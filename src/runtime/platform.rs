@@ -93,6 +93,7 @@ pub fn identity(path: &Path) -> Result<Identity> {
     })
 }
 /// Physical identity is observed only by the daemon, around application work.
+pub type FileKey = (u64, u64);
 pub fn file_identity(path: &Path) -> Result<Option<(u64, u64)>> {
     let m = match std::fs::symlink_metadata(path) {
         Ok(m) => m,

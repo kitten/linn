@@ -8,12 +8,15 @@ from pathlib import Path
 import re
 import tarfile
 import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = {
     "aarch64-darwin": "macos-arm64",
     "x86_64-linux": "linux-x86_64",
     "aarch64-linux": "linux-arm64",
+    "x86_64-pc-windows-msvc": "windows-x86_64",
+    "aarch64-pc-windows-msvc": "windows-arm64",
 }
 
 
@@ -27,7 +30,8 @@ def version(tag="", root=ROOT):
 
 
 def filename(value, system):
-    return f"linn-{value}-{TARGETS[system]}.tar.gz"
+    extension = "zip" if system.endswith("-windows-msvc") else "tar.gz"
+    return f"linn-{value}-{TARGETS[system]}.{extension}"
 
 
 def checksum(path):
@@ -37,9 +41,11 @@ def checksum(path):
 
 def package(source, output, system, value):
     name = filename(value, system)
-    prefix = name.removesuffix(".tar.gz")
+    windows = name.endswith(".zip")
+    prefix = name.removesuffix(".tar.gz").removesuffix(".zip")
+    binary = "linn.exe" if windows else "linn"
     files = {
-        "linn": source / "bin/linn",
+        binary: source / "bin" / binary,
         "LICENSE": source / "share/doc/linn/LICENSE",
         "THIRD_PARTY_NOTICES": source / "share/doc/linn/THIRD_PARTY_NOTICES",
         "NLP-LICENSE": source / "share/doc/linn/NLP-LICENSE",
@@ -51,22 +57,30 @@ def package(source, output, system, value):
             raise ValueError(f"missing or empty release input: {file}")
     output.mkdir(parents=True, exist_ok=True)
     archive = output / name
-    with archive.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as zipped:
-        with tarfile.open(fileobj=zipped, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-            for relative, source_file in sorted(files.items()):
-                data = source_file.read_bytes()
-                entry = tarfile.TarInfo(f"{prefix}/{relative}")
-                entry.size = len(data)
-                entry.mode = 0o755 if relative == "linn" else 0o644
-                entry.mtime = entry.uid = entry.gid = 0
-                tar.addfile(entry, io.BytesIO(data))
+    if windows:
+        with zipfile.ZipFile(archive, "x") as zipped:
+            for relative, file in sorted(files.items()):
+                entry = zipfile.ZipInfo(f"{prefix}/{relative}")
+                entry.create_system = 3
+                entry.external_attr = (0o100755 if relative == binary else 0o100644) << 16
+                zipped.writestr(entry, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+    else:
+        with archive.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as zipped:
+            with tarfile.open(fileobj=zipped, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+                for relative, source_file in sorted(files.items()):
+                    data = source_file.read_bytes()
+                    entry = tarfile.TarInfo(f"{prefix}/{relative}")
+                    entry.size = len(data)
+                    entry.mode = 0o755 if relative == "linn" else 0o644
+                    entry.mtime = entry.uid = entry.gid = 0
+                    tar.addfile(entry, io.BytesIO(data))
     (output / f"{name}.sha256").write_text(f"{checksum(archive)}  {name}\n")
     return archive
 
 
 def manifest(directory, value):
     expected = sorted(filename(value, system) for system in TARGETS)
-    actual = sorted(p.name for p in directory.glob("*.tar.gz"))
+    actual = sorted(p.name for p in directory.iterdir() if p.name.endswith((".tar.gz", ".zip")))
     if actual != expected:
         raise ValueError(f"release archives differ: expected {expected}, got {actual}")
     lines = []

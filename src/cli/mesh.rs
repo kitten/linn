@@ -137,6 +137,7 @@ impl PairArgs {
 
 // Invitations can exceed the terminal's canonical line buffer. Read a bounded
 // line without canonical buffering; keyboard interrupts return through the guard.
+#[cfg(unix)]
 fn prompt_invitation() -> Result<String> {
     use std::os::fd::AsRawFd;
     struct Restore(i32, libc::termios);
@@ -162,6 +163,34 @@ fn prompt_invitation() -> Result<String> {
         return Err(std::io::Error::last_os_error().into());
     }
     let _restore = Restore(fd, original);
+    read_invitation(stdin)
+}
+#[cfg(windows)]
+fn prompt_invitation() -> Result<String> {
+    use windows_sys::Win32::{Foundation::HANDLE, System::Console::*};
+    struct Restore(HANDLE, u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe {
+                SetConsoleMode(self.0, self.1);
+            }
+        }
+    }
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut mode = 0;
+    if unsafe {
+        GetConsoleMode(handle, &mut mode) == 0
+            || SetConsoleMode(
+                handle,
+                mode & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT),
+            ) == 0
+    } {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let _restore = Restore(handle, mode);
+    read_invitation(std::io::stdin())
+}
+fn read_invitation(stdin: std::io::Stdin) -> Result<String> {
     let prompt_line = PromptLine;
     write!(std::io::stderr().lock(), "Invitation: ")?;
     std::io::stderr().flush()?;

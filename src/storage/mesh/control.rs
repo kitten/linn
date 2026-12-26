@@ -664,6 +664,7 @@ impl Replica {
 mod tests {
     use super::*;
     use crate::mesh::membership::{Event, hex, random_id};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn vectors() -> Vec<Acceptance> {
@@ -679,6 +680,7 @@ mod tests {
 
     async fn replica() -> (tempfile::TempDir, Replica) {
         let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let replica = Replica::open_private_mesh(&root.path().join("store.db"))
             .await

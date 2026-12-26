@@ -46,6 +46,29 @@ pub(crate) fn deserialize_map<'de, D: Deserializer<'de>>(d: D) -> Result<Names, 
         .collect())
 }
 
+#[cfg(windows)]
+pub(crate) fn local() -> Option<String> {
+    use windows_sys::Win32::System::WindowsProgramming::{GetComputerNameW, GetUserNameW};
+    let mut user = [0; 257];
+    let mut host = [0; 256];
+    let mut u = user.len() as u32;
+    let mut h = host.len() as u32;
+    if unsafe {
+        GetUserNameW(user.as_mut_ptr(), &mut u) == 0
+            || GetComputerNameW(host.as_mut_ptr(), &mut h) == 0
+    } || u <= 1
+        || h == 0
+    {
+        return None;
+    }
+    let name = format!(
+        "{}@{}",
+        String::from_utf16(&user[..u as usize - 1]).ok()?,
+        String::from_utf16(&host[..h as usize]).ok()?
+    );
+    valid(&name).then_some(name)
+}
+#[cfg(unix)]
 pub(crate) fn local() -> Option<String> {
     // Use the effective account, including under sudo and headless daemons.
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();

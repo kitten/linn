@@ -21,6 +21,13 @@ pub struct Identity {
 
 /// Preserve store overrides, but reject unsafe locations before opening libSQL
 /// or generating/loading a network secret. Existing directories are not chmodded.
+#[cfg(windows)]
+pub fn private_store(path: &Path) -> Result<PathBuf> {
+    let path = crate::runtime::resolve_store(path)?;
+    crate::windows::prepare_store(&path)?;
+    Ok(path)
+}
+#[cfg(unix)]
 pub fn private_store(path: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     let parent = path
@@ -199,11 +206,13 @@ impl Replica {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
     async fn identities_are_per_store_persistent_and_not_recreated_on_read() {
         let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let a = root.path().join("a.db");
         let b = root.path().join("b.db");
@@ -248,16 +257,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn unsafe_existing_paths_fail_without_changing_permissions() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("store.db");
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(private_store(&path).is_err());
         assert!(!path.exists());
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(root.path()).unwrap().permissions().mode() & 0o777,
             0o755
         );
+        #[cfg(unix)]
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         private_store(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();

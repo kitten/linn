@@ -3,17 +3,19 @@
 use super::*;
 #[derive(Clone)]
 pub(super) struct Binding {
-    pub root: (u64, u64),
-    pub lock: (u64, u64),
-    pub socket: (u64, u64),
+    pub root: platform::FileKey,
+    pub lock: platform::FileKey,
+    #[cfg(unix)]
+    pub socket: platform::FileKey,
+    #[cfg(unix)]
     pub socket_path: PathBuf,
-    pub file: std::sync::Arc<std::sync::Mutex<Option<(u64, u64)>>>,
+    pub file: std::sync::Arc<std::sync::Mutex<Option<platform::FileKey>>>,
 }
 impl Binding {
-    fn file(&self) -> Option<(u64, u64)> {
+    fn file(&self) -> Option<platform::FileKey> {
         *self.file.lock().unwrap()
     }
-    fn bind_file(&self, file: Option<(u64, u64)>) -> Result<()> {
+    fn bind_file(&self, file: Option<platform::FileKey>) -> Result<()> {
         let mut bound = self.file.lock().unwrap();
         if bound.is_some() && *bound != file {
             return Err(Error::Invalid(
@@ -213,10 +215,24 @@ impl Dispatcher {
         result
     }
     fn intact(&self) -> bool {
-        let identity = |path: &Path| std::fs::symlink_metadata(path).ok().as_ref().map(file_key);
-        identity(&self.location.root) == Some(self.binding.root)
-            && identity(&self.location.file("owner.lock")) == Some(self.binding.lock)
-            && identity(&self.binding.socket_path) == Some(self.binding.socket)
+        #[cfg(windows)]
+        {
+            let identity = |path: &Path, dir| {
+                crate::windows::inspect(path, dir)
+                    .and_then(|f| platform::handle_key(&f))
+                    .ok()
+            };
+            identity(&self.location.root, true) == Some(self.binding.root)
+                && identity(&self.location.file("owner.lock"), false) == Some(self.binding.lock)
+        }
+        #[cfg(unix)]
+        {
+            let identity =
+                |path: &Path| std::fs::symlink_metadata(path).ok().as_ref().map(file_key);
+            identity(&self.location.root) == Some(self.binding.root)
+                && identity(&self.location.file("owner.lock")) == Some(self.binding.lock)
+                && identity(&self.binding.socket_path) == Some(self.binding.socket)
+        }
     }
     async fn dispatch(&mut self, job: Job) {
         if job.reply.is_closed() {
@@ -291,7 +307,7 @@ impl Dispatcher {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[tokio::test]
