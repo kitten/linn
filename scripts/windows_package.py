@@ -14,7 +14,7 @@ from package_release import package, version
 def main():
     target = os.environ["TARGET"]
     value = version(os.environ.get("RELEASE_TAG", ""))
-    binary = Path("target/release/linn.exe")
+    binary = Path("target") / target / "release/linn.exe"
     with binary.open("rb") as exe:
         exe.seek(60)
         exe.seek(struct.unpack("<I", exe.read(4))[0])
@@ -37,8 +37,12 @@ def main():
         exe = root / archive.stem / "linn.exe"
         store = root / "Linn 雪" / "store.db"
 
+        env = os.environ.copy()
+        for key in ("LINN_MODEL", "LINN_POS_TOKENIZER_BUILD", "LINN_STORE"):
+            env.pop(key, None)
+
         def run(*args, body=None):
-            return subprocess.run([exe, "--store", store, *args], cwd=root,
+            return subprocess.run([exe, "--store", store, *args], cwd=root, env=env,
                                   input=body, stdout=subprocess.PIPE, check=True,
                                   timeout=90).stdout
 

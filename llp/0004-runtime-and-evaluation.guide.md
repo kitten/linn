@@ -556,7 +556,9 @@ No private corpus, credentials, or evaluation output is needed.
 [Windows CI](../.github/workflows/windows.yml) transfers the same pinned
 flake inputs to native x64 and ARM64 MSVC runners. Each builds the locked
 Rust product and its native dependencies, runs platform tests and checks
-the PE architecture. [Windows packaging](../scripts/windows_package.py)
+the PE architecture. Link the MSVC runtime statically for both targets and
+reject imports that would require a separate Visual C++ Redistributable.
+[Windows packaging](../scripts/windows_package.py)
 tests the executable extracted from the ZIP with a Unicode store path.
 Ship linn.exe, README and the same license notices as the Unix archives.
 
