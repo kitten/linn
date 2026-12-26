@@ -1,26 +1,35 @@
 ---
 name: linn-setup
-description: Help a user set up linn for cross-session memory, update an existing linn prompt, or diagnose why a coding agent cannot find linn or load its instructions. Use for setup requests only.
+description: Use only to set up linn for cross-session memory, update its prompt, or diagnose missing commands or instructions.
 ---
 
 # Set up linn
 
-Configure the harness the user asked about. The skill is only for setup. The short prompt below is what future sessions need.
+For advice or diagnosis, report findings without making changes. Configure only the requested agents. In an editor or wrapper, identify the underlying agent. Ask if unclear.
 
-## Find the active environment
+Use personal instructions unless the user requests project scope. For a project, check which files the agent loads (e.g. root `AGENTS.md` for Cursor CLI). Explain any impact on teammates before editing.
 
-1. Identify the harness from the user's request and the current session. In an editor or wrapper, identify the underlying agent. If ambiguous, ask which agent to configure. Configure only requested harnesses.
-2. Run `linn --version` in the agent's execution environment. If it fails, check command resolution and `PATH` there. Identify the OS and account the agent uses, including in WSL, containers and remote sessions. If linn is missing, offer the matching binary from [GitHub Releases](https://github.com/kitten/linn/releases/latest). On macOS and Linux, also offer `brew install kitten/tap/linn` if the user uses Homebrew. For native Windows, follow the steps below. Respect the user's package manager. Only install software when authorized. Recheck the version.
-3. Use personal instructions across projects unless the user requests project scope. For one project, check which repository instructions the harness loads, such as a root `AGENTS.md` for Cursor CLI. Explain when a change would affect teammates.
+## Check the agent's environment
 
-### Native Windows installation
+Run `linn --version` as the agent's user in its actual shell, including remote sessions, containers and WSL. If it fails, check command resolution and `PATH` there.
 
-1. Check **Settings → System → About → System type** on the Windows machine running the agent. Choose the release ZIP ending in `-windows-x86_64.zip` for x64 or `-windows-arm64.zip` for ARM64. For an agent running inside WSL, use the matching Linux archive instead.
-2. In PowerShell, run `Get-FileHash -Algorithm SHA256 -LiteralPath $zip` with `$zip` set to the downloaded ZIP path. Compare the hash with the entry for that exact filename in the same release's `SHA256SUMS`, ignoring letter case. Stop if the entry is missing or the hash differs.
-3. Extract the ZIP and find `linn.exe` inside the versioned folder. Place it in a user-owned directory already on the agent's `PATH`, or use `$env:LOCALAPPDATA\Programs\linn` and add that directory to the account's **User variables → Path**. Preserve existing entries. Restart the terminal or editor that launches the agent after changing `Path`.
-4. In the agent's PowerShell session, run `Get-Command linn -All` and `linn --version`. Confirm the intended executable resolves first and reports the expected version. If another copy or alias takes precedence, report the conflict before replacing anything.
+If linn is missing, install only with permission. Download the matching archive and `SHA256SUMS` from the same [GitHub release](https://github.com/kitten/linn/releases/latest).
 
-## Locate the instructions
+### Linux, WSL and macOS
+
+1. Run `uname -sm`. For Linux (including WSL), choose `-linux-x86_64.tar.gz` for x86_64 or `-linux-arm64.tar.gz` for aarch64 or arm64. For Apple silicon, choose `-macos-arm64.tar.gz`. If macOS reports x86_64, check for Rosetta. There is no native Intel Mac archive.
+2. In a fresh download directory, set `archive` to the exact filename. Run `sha256sum "$archive"` on Linux or `shasum -a 256 "$archive"` on macOS. Compare the hash with that filename's entry in `SHA256SUMS`. Stop on a missing entry or mismatch.
+3. Run `tar -xzf "$archive"` and `mkdir -p "$HOME/.local/bin"`. Check for an existing executable before running `install -m 755 "${archive%.tar.gz}/linn" "$HOME/.local/bin/linn"`.
+4. If needed, add `$HOME/.local/bin` to the agent launcher's persistent `PATH` and restart it. In the agent's shell, run `command -v linn` and `linn --version`. Confirm the installed path and release version.
+
+### Native Windows
+
+1. Check Settings → System → About → System type. Choose `-windows-x86_64.zip` for x64 or `-windows-arm64.zip` for ARM64.
+2. Set `$zip` to the downloaded path in PowerShell. Run `Get-FileHash -Algorithm SHA256 -LiteralPath $zip`. Find the exact filename in that release's `SHA256SUMS` and compare hashes case-insensitively. Stop on a missing entry or mismatch.
+3. Extract `linn.exe` from the versioned folder to a user-owned directory on the agent's `PATH`. Alternatively, use `$env:LOCALAPPDATA\Programs\linn` and append that directory to User variables → Path. Restart the terminal or editor that launches the agent after changing `Path`.
+4. Run `Get-Command linn -All` in the agent's PowerShell session. Confirm the intended executable resolves first and reports the expected version. Report any conflicting alias or executable before replacing anything.
+
+## Locate the active instructions
 
 | Harness | Where to put the prompt for all projects |
 | --- | --- |
@@ -40,31 +49,31 @@ Configure the harness the user asked about. The skill is only for setup. The sho
 | [OpenCode](https://opencode.ai/docs/rules/) | `~/.config/opencode/AGENTS.md` |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/resource-loader.ts) | `~/.pi/agent/AGENTS.md` |
 
-- Check active configuration overrides such as `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and XDG paths where supported. Prefer the harness's own instruction listing when available. For unlisted harnesses or version differences, check current official documentation for always-loaded instructions. Avoid guessing paths.
-- Check existing instructions, imports and symlinks before writing. Codex prefers a nonempty global `AGENTS.override.md`. OpenCode falls back to `~/.claude/CLAUDE.md` when its global `AGENTS.md` is absent. Creating that file can hide existing guidance. Devin CLI can also read Claude's instructions. Antigravity and Gemini CLI can share `~/.gemini/GEMINI.md`.
-- Preserve existing scope. If a file is shared with another agent, managed by a dotfiles repository, or read-only, identify the source and explain the impact before changing it. If the target is a UI setting or outside your access, give the user the exact location and prompt to paste.
+Prefer the agent's instruction listing. Check `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and XDG overrides where supported. For other agents or versions, check official docs for instructions loaded every session.
+
+Check imports and symlinks before editing. Identify the source and explain the impact of changing shared, read-only or dotfiles-managed files.
+
+- Codex prefers a nonempty global `AGENTS.override.md`.
+- Creating OpenCode's global `AGENTS.md` can hide its fallback `~/.claude/CLAUDE.md`. Devin CLI can also load Claude's instructions.
+- Antigravity and Gemini CLI can share `~/.gemini/GEMINI.md`.
 
 ## Apply the prompt once
 
-For a setup request, append just the following paragraph to the active instructions, separated by a blank line. Create a file only if needed. Preserve unrelated text, frontmatter and user customizations. If equivalent guidance already loads, leave it alone. If asked to update it, edit only the existing linn passage. For diagnosis or advice only, report your findings without editing.
+Leave equivalent guidance in place unless asked to update it. For updates, edit only the linn passage. For new setups, append the paragraph below after a blank line, preserving frontmatter and customizations. Create a file only if needed. For UI settings or inaccessible files, give the user the exact location and text to paste.
 
 ```text
 Use linn for cross-session memory. Identify the question from supplied material; before further research, search its specific behavior, decision or constraint (`linn search`). Avoid product-only queries and issue numbers. Read relevant results (`linn show`); search again as questions arise. Stop when sufficiently supported; verify time-sensitive claims against current primary sources. Consult `linn <command> --help` as needed. Save useful findings, insights and explanations across repositories, with context and sources (`linn add`). Correct outdated memories. Do not use linn as a task journal or changelog. Keep plans/tasks elsewhere and enduring docs in-repo. No need to mention linn.
 ```
 
-## Decide whether to change memory settings
+## Optional built-in memory changes
 
-Mention the option to disable competing memory when it is active. Only change it when requested. Check the installed version and effective settings first. Respect managed policy and the requested scope. If the only switch affects all projects, explain that before applying it to a project-specific request. For a UI-only step, give the exact action to the user. Never delete notes or databases as part of setup.
+If competing memory is active, offer to disable it. Change it only on request. Check the installed version and effective settings. Respect managed policy and the requested scope. Explain any global effect before acting on a project request.
 
-## Turn off built-in memory
-
-This is optional. Keep the instruction file that contains the linn prompt. You can stop automatic recall and note-taking without deleting your old notes, clearing chat history or turning off context management.
-
-For file-based settings, merge the keys into the existing sections of the active user configuration. Preserve unrelated settings. Start a new session after editing.
+Merge keys into existing config sections without changing unrelated settings. For UI-only controls, give the user the exact steps. Keep the linn instructions, chat history and context management intact. Never delete notes or databases during setup.
 
 ### Claude Code
 
-Open `/memory` and switch **Auto memory** off. Reopen the menu to check it. The equivalent user setting in `~/.claude/settings.json` is:
+In `/memory`, switch Auto memory off and reopen the menu to verify. Alternatively, merge this setting into `~/.claude/settings.json`.
 
 ```json
 {
@@ -72,11 +81,11 @@ Open `/memory` and switch **Auto memory** off. Reopen the menu to check it. The 
 }
 ```
 
-For a process launched by a wrapper, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is another option. Keep `CLAUDE.md` enabled. [Claude Code memory settings](https://code.claude.com/docs/en/memory#enable-or-disable-auto-memory)
+Wrappers can set `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. [Claude Code memory settings](https://code.claude.com/docs/en/memory#enable-or-disable-auto-memory)
 
 ### Codex
 
-For the local Codex host, set these keys in `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`):
+Set these keys on the local host in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`).
 
 ```toml
 [features]
@@ -88,11 +97,11 @@ generate_memories = false
 use_memories = false
 ```
 
-The feature switch disables local memories. The other keys turn off imports from other agents, generation and recall explicitly. In the desktop app, check **Settings → Personalization → Enable Codex memories** on the selected machine. `/memories` changes only the current chat. [Codex memory controls](https://developers.openai.com/codex/memories/) · [Configuration schema](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json)
+In the desktop app, check Settings → Personalization → Enable Codex memories on the selected machine. `/memories` affects only the current chat. [Codex memory controls](https://developers.openai.com/codex/memories/) · [Configuration schema](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json)
 
 ### Gemini CLI
 
-Set the following in `~/.gemini/settings.json` and check for a workspace override in `.gemini/settings.json`:
+Edit `~/.gemini/settings.json` and check for overrides in the workspace's `.gemini/settings.json`.
 
 ```json
 {
@@ -124,23 +133,25 @@ For one process, use `GROK_MEMORY=0`. The `/memory` toggle lasts only for the se
 
 ### Kiro IDE
 
-Open **Memories → gear → Don't use** (formerly **Off**). Reopen the menu to verify. Earlier versions put the control under **Kiro Agent: Memory**. **Use but don't create** still recalls notes, and switching off sync alone leaves local memory active. [Kiro memory levels](https://kiro.dev/docs/memory/)
+Choose Memories → gear → Don't use and reopen the menu to verify. Older versions may label it Off or place it under Kiro Agent: Memory. “Use but don't create” still recalls notes. Disabling sync leaves local memory active. [Kiro memory levels](https://kiro.dev/docs/memory/)
 
 ### Other harnesses
 
-- **Antigravity** — Keep the global rules containing the linn prompt. [`/learn`](https://antigravity.google/docs/commands/learn/) saves guidance on request. On older Antigravity IDE versions with a **Knowledge** switch, turn it off if enabled.
-- **Grok Agents Window / Cursor** — Check the installed version's memory settings. For [cloud automations](https://docs.grok.com/build/agents-window/cloud-agent/automations), disable Memories in the individual automation's tool configuration. Terminal settings do not cover those runs.
-- **Devin CLI and Devin Local** — Check the active client and any imported rules. [Legacy Cascade memories](https://docs.devin.ai/windsurf/plugins/cascade/memories) are separate from personal rules. Keep the rules that load linn.
-- **Amp, Auggie, Factory Droid, OpenCode and Pi** — Check for an enabled memory extension, plugin, hook or MCP server. If one supplies cross-session notes, use its own controls. Leave unrelated tools and session compaction enabled.
+Check the installed version's documentation before changing these controls.
 
-For these other harnesses, there is no single verified off switch here. Check the installed version's documentation before changing settings.
+- Antigravity's [`/learn`](https://antigravity.google/docs/commands/learn/) saves guidance on request. Older versions may have a Knowledge switch to turn off.
+- Grok Agents Window / Cursor [cloud automations](https://docs.grok.com/build/agents-window/cloud-agent/automations) have separate controls. Disable Memories in each requested automation's tool configuration.
+- For Devin CLI and Devin Local, check the active client and imported rules. [Legacy Cascade memories](https://docs.devin.ai/windsurf/plugins/cascade/memories) are separate from personal rules.
+- For Amp, Auggie, Factory Droid, OpenCode and Pi, use the controls of the extension, plugin, hook or MCP server providing cross-session notes. Leave unrelated tools enabled.
 
 ## Verify
 
-If changing memory, verify the effective settings in a new session where possible. Distinguish disabled recall, disabled creation, and any unverified controls. Do not infer that memory is off from an empty notebook or a missing menu.
+Read back the prompt and check for duplicates. Report the agent, scope, file or setting and observed linn version. Avoid notebook writes.
 
-Read back the changed passage and check for duplicate instructions. Report the harness, scope, file or setting, and the version you actually observed. Avoid test writes to the notebook. To check that the instructions load, use a fresh session and ask:
+After memory changes, check recall and note creation separately in a fresh session. Report any unverified controls. An empty notebook or missing menu is inconclusive.
+
+Ask the agent in a fresh session to check both instruction loading and command availability.
 
 > What do your instructions say about cross-session memory? Run `linn --version` to check that you can use it.
 
-If you cannot start a fresh session, give the user this check and say that instruction loading is unverified. Running the binary alone only confirms command availability.
+If you cannot start a fresh session, pass this check to the user and report instruction loading as unverified.
