@@ -458,8 +458,8 @@ async fn cli_files_stdio_references_and_no_clobber() {
             .status
             .success()
     );
-    for db in [&source, &destination] {
-        cli(db, &["daemon:stop"], None);
+    for db in [&source, &destination, &missing] {
+        assert!(cli(db, &["daemon:stop"], None).status.success());
     }
 }
 
