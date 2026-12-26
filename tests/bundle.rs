@@ -364,6 +364,7 @@ async fn forget_legacy_id_cannot_delete_a_prefix_or_same_body_record() {
 
 #[tokio::test]
 async fn cli_files_stdio_references_and_no_clobber() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.db");
@@ -399,6 +400,7 @@ async fn cli_files_stdio_references_and_no_clobber() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.stdout.is_empty());
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(&export).unwrap().permissions().mode() & 0o777,
         0o600
@@ -456,6 +458,9 @@ async fn cli_files_stdio_references_and_no_clobber() {
             .status
             .success()
     );
+    for db in [&source, &destination, &missing] {
+        assert!(cli(db, &["daemon:stop"], None).status.success());
+    }
 }
 
 #[tokio::test]

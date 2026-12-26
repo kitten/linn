@@ -4,6 +4,16 @@ use std::{
     path::PathBuf,
     process::{Command, Output, Stdio},
 };
+fn test_root() -> PathBuf {
+    if let Some(path) = std::env::var_os("LINN_TEST_TMPDIR") {
+        return path.into();
+    }
+    if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    }
+}
 struct Fixture {
     dir: tempfile::TempDir,
     db: PathBuf,
@@ -12,11 +22,16 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("lr-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
+            .tempdir_in(test_root())
             .unwrap();
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
+        #[cfg(unix)]
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(unix)]
         let db = dir.path().join("store.db");
+        #[cfg(windows)]
+        let db = dir.path().join("private/store.db");
         Self { dir, db }
     }
     fn command(&self) -> Command {
@@ -95,9 +110,11 @@ fn concurrent_cold_start_and_cross_runtime_reconnect() {
     let id = json(&added)["record"].as_str().unwrap().to_owned();
     let other = tempfile::Builder::new()
         .prefix("lr-")
-        .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
+        .tempdir_in(test_root())
         .unwrap();
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     std::fs::set_permissions(other.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let o = f
         .command()
@@ -143,6 +160,7 @@ fn parent_pipes_close_and_external_publication_reopens() {
     f.ok(&["daemon:stop"], None);
 }
 #[test]
+#[cfg(unix)]
 fn invalid_runtime_starts_no_owner_and_invalid_import_creates_no_database() {
     let f = Fixture::new();
     let missing = f.dir.path().join("invalid-import.db");
@@ -198,6 +216,7 @@ fn invalid_runtime_starts_no_owner_and_invalid_import_creates_no_database() {
     );
 }
 #[test]
+#[cfg(unix)]
 fn alias_and_removed_endpoint_never_create_parallel_owners() {
     let f = Fixture::new();
     assert_eq!(f.run(&["list", "--json"], None).status.code(), Some(1));
@@ -283,6 +302,7 @@ async fn application_and_ipc_search_pages_match() {
 }
 
 #[test]
+#[cfg(unix)]
 fn diagnostics_belong_to_the_request_and_compatibility_mismatch_is_rejected() {
     let f = Fixture::new();
     let first = f
@@ -336,6 +356,7 @@ fn diagnostics_belong_to_the_request_and_compatibility_mismatch_is_rejected() {
 }
 
 #[test]
+#[cfg(unix)]
 fn crash_releases_ownership_and_stale_non_socket_is_preserved() {
     let f = Fixture::new();
     assert_eq!(f.run(&["list", "--json"], None).status.code(), Some(1));
@@ -385,7 +406,9 @@ fn crash_releases_ownership_and_stale_non_socket_is_preserved() {
 }
 
 #[test]
+#[cfg(unix)]
 fn resident_reads_work_when_cli_cannot_open_database() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     if unsafe { libc::geteuid() } == 0 {
         return;
@@ -582,6 +605,7 @@ fn control_remains_responsive_while_store_waits_on_an_external_sqlite_lock() {
 }
 
 #[test]
+#[cfg(unix)]
 fn daemon_closes_inherited_high_descriptor_without_holding_caller_pipe_open() {
     use std::{
         io::Read,
@@ -807,6 +831,7 @@ fn ordinary_queries_do_not_require_client_temporary_files() {
 }
 
 #[test]
+#[cfg(unix)]
 fn non_utf8_store_path_returns_a_regular_error_without_starting_an_owner() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let f = Fixture::new();
@@ -839,6 +864,7 @@ fn non_utf8_runtime_source_and_repository_paths_work_end_to_end() {
     let f = Fixture::new();
     let runtime = f.dir.path().join(OsStr::from_bytes(b"r-\xff"));
     std::fs::create_dir(&runtime).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
     let repository = f.dir.path().join(OsStr::from_bytes(b"repo-\xff"));
     git2::Repository::init(&repository).unwrap();
@@ -870,6 +896,7 @@ fn non_utf8_runtime_source_and_repository_paths_work_end_to_end() {
 
 // Exercise the existing lifecycle framing with an owner from before release
 // reporting, or with deliberately different release/capability metadata.
+#[cfg(unix)]
 fn older_owner(
     f: &Fixture,
     reported: Option<serde_json::Value>,
@@ -979,6 +1006,7 @@ fn older_owner(
 }
 
 #[test]
+#[cfg(unix)]
 fn upgrades_replace_legacy_and_older_owners_before_sending_writes() {
     for reported in [
         None,
@@ -1030,6 +1058,7 @@ fn upgrades_replace_legacy_and_older_owners_before_sending_writes() {
 }
 
 #[test]
+#[cfg(unix)]
 fn newer_or_unknown_owners_are_not_replaced_even_with_stale_metadata() {
     for runtime in [
         serde_json::json!({"release":"999.0.0","compatibility":6,"schema":linn::storage::SCHEMA_VERSION}),
@@ -1060,7 +1089,11 @@ fn sync_timings_are_request_scoped_and_leave_json_intact() {
             command.env_remove("LINN_SYNC_TIMINGS");
         }
         let output = command.args(["sync", "--json"]).output().unwrap();
-        assert!(output.status.success());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["complete"], true);
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -1073,4 +1106,106 @@ fn sync_timings_are_request_scoped_and_leave_json_intact() {
             assert!(stderr.is_empty(), "{stderr}");
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_owner_survives_clients_releases_locks_and_closes_handles() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::{JobObjects::IsProcessInJob, Threading::*},
+    };
+    let mut f = Fixture::new();
+    f.db = f.dir.path().join("Linn 雪").join("Store.db");
+    let record = json(&f.ok(
+        &["add", "-", "--json", "--unscoped"],
+        Some("A durable Windows publication.\n"),
+    ))["record"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let status = || json(&f.ok(&["daemon:status", "--json"], None));
+    let pid = status()["pid"].as_u64().unwrap() as u32;
+    let alias = f.db.canonicalize().unwrap().with_file_name("STORE.DB");
+    let output = Command::new(env!("CARGO_BIN_EXE_linn"))
+        .arg("--store")
+        .arg(alias)
+        .args(["daemon:status", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(json(&output)["pid"], pid);
+    // Use a handle to the authenticated fixture's owner throughout the crash test.
+    let process = unsafe {
+        let raw = OpenProcess(
+            PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        assert!(!raw.is_null());
+        OwnedHandle::from_raw_handle(raw)
+    };
+    let handle = process.as_raw_handle();
+    let handles = || {
+        let mut count = 0;
+        assert_ne!(unsafe { GetProcessHandleCount(handle, &mut count) }, 0);
+        count
+    };
+    let in_job = |h| {
+        let mut member = 0;
+        assert_ne!(
+            unsafe { IsProcessInJob(h, std::ptr::null_mut(), &mut member) },
+            0
+        );
+        member != 0
+    };
+    if in_job(unsafe { GetCurrentProcess() }) {
+        assert!(in_job(handle))
+    }
+    let before = handles();
+    for _ in 0..32 {
+        assert_eq!(status()["pid"], pid)
+    }
+    assert!(
+        handles() <= before + 8,
+        "control connections leaked handles"
+    );
+    assert_ne!(unsafe { TerminateProcess(handle, 99) }, 0);
+    assert_eq!(unsafe { WaitForSingleObject(handle, 10000) }, WAIT_OBJECT_0);
+    assert_eq!(status()["running"], false);
+    assert_eq!(
+        json(&f.ok(&["show", &record, "--all", "--json"], None))["text"],
+        "A durable Windows publication.\n"
+    );
+    f.ok(&["add:forget", &record], None);
+    f.ok(&["daemon:stop"], None);
+    let old = f.db.with_extension("old");
+    std::fs::rename(&f.db, &old).unwrap();
+    std::fs::remove_file(old).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rejects_public_store_parent_and_hard_links() {
+    let mut f = Fixture::new();
+    let dir = f.dir.path().join("private");
+    f.db = dir.join("store.db");
+    f.ok(&["daemon:status", "--json"], None);
+    assert!(!f.db.exists());
+    std::fs::write(&f.db, []).unwrap();
+    let alias = dir.join("alias");
+    std::fs::hard_link(&f.db, &alias).unwrap();
+    assert_eq!(f.run(&["list"], None).status.code(), Some(2));
+    std::fs::remove_file(alias).unwrap();
+    assert!(
+        Command::new("icacls.exe")
+            .arg(&dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let rejected = f.run(&["daemon:status"], None);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("private"));
 }

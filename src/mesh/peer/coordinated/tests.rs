@@ -1982,13 +1982,28 @@ async fn run_scenario(scenario: Scenario) -> serde_json::Value {
             );
         }
     }
-    // Concurrent jobs can commit contributions after another job's L1 snapshot,
-    // legitimately requiring final reconciliation even on a physical clique.
+    // Even on a physical clique, a peer can join through a sibling after
+    // initial direct discovery. Only the actual L1 set receives round-one
+    // distribution. Concurrent jobs may also change a contribution baseline.
+    let direct = peers[0].initial_direct_peers.load(Ordering::Relaxed);
     if !gateway && !fail_parent && jobs == 1 && registration.is_none() {
+        let late = count - 1 - direct;
         assert_eq!(
-            rounds[1], 0,
-            "an L1-only mesh must not start a redundant final round"
+            rounds[0],
+            count - 1 + direct,
+            "one pull per admission and L1 delivery"
         );
+        if late == 0 {
+            assert_eq!(
+                rounds[1], 0,
+                "an L1-only mesh must not start a redundant final round"
+            );
+        } else {
+            assert!(
+                rounds[1] >= late,
+                "missing final delivery to late peers: {late}, {rounds:?}"
+            );
+        }
     }
     assert_eq!(
         report.complete,
@@ -2103,7 +2118,7 @@ async fn run_scenario(scenario: Scenario) -> serde_json::Value {
     for task in dispatchers {
         task.abort();
     }
-    serde_json::json!({"peers":count,"jobs":jobs,"records":records,"common":common,"bulk_items":bulk.map_or(0, |bulk| bulk.count),"bulk_item_bytes":bulk.map_or(0, |bulk| bulk.bytes),"peak_connections":peak_connections,"connection_peaks":connection_peaks,"discovery_budget_seconds":if count == 256 {300} else {crate::mesh::scheduler::DISCOVERY_CAP.as_secs()},"profile":2,"warm_iroh_paths":warm,"job_ms":elapsed_ms,"application_frame_bytes":bytes,"application_frames":frames,"relay_traffic":relay_traffic,"replica_rounds":rounds,"delta_transfers":deltas,"transport_handshakes_sent_received_bytes":transport,"root_transport_handshakes_sent_received_bytes":root_transport,"pressure_reopen_attempts":reopens,"source_get_requests":source_reads,"root_source_get_requests":root_source_reads,"retained_roles_after_completion":retained_roles,"job_discovery_milestones_ms":wire::metrics::milestones(),"collected":report.collected.len(),"distributed":report.distributed.len()})
+    serde_json::json!({"peers":count,"jobs":jobs,"records":records,"common":common,"bulk_items":bulk.map_or(0, |bulk| bulk.count),"bulk_item_bytes":bulk.map_or(0, |bulk| bulk.bytes),"peak_connections":peak_connections,"connection_peaks":connection_peaks,"discovery_budget_seconds":if count == 256 {300} else {crate::mesh::scheduler::DISCOVERY_CAP.as_secs()},"profile":2,"warm_iroh_paths":warm,"job_ms":elapsed_ms,"application_frame_bytes":bytes,"application_frames":frames,"relay_traffic":relay_traffic,"initial_direct_peers":(jobs == 1).then_some(direct),"replica_rounds":rounds,"delta_transfers":deltas,"transport_handshakes_sent_received_bytes":transport,"root_transport_handshakes_sent_received_bytes":root_transport,"pressure_reopen_attempts":reopens,"source_get_requests":source_reads,"root_source_get_requests":root_source_reads,"retained_roles_after_completion":retained_roles,"job_discovery_milestones_ms":wire::metrics::milestones(),"collected":report.collected.len(),"distributed":report.distributed.len()})
 }
 
 #[tokio::test]

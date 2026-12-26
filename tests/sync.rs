@@ -62,7 +62,7 @@ async fn push(local: &Replica, path: &Path, scope: Option<&str>) -> usize {
 #[tokio::test]
 async fn immutable_merge_conflicts_deletion_and_recovery() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("store.db");
+    let path = dir.path().join("private/store.db");
     let replica = Replica::open(&path).await.unwrap();
     let original = item("one", "Resolver integration evidence.", "org/repo");
     assert!(replica.apply(&original, None).await.unwrap());
@@ -112,9 +112,9 @@ async fn immutable_merge_conflicts_deletion_and_recovery() {
 #[tokio::test]
 async fn three_replica_item_merges_converge_and_retry_without_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let a = dir.path().join("a.db");
-    let b = dir.path().join("b.db");
-    let c = dir.path().join("c.db");
+    let a = dir.path().join("private/a.db");
+    let b = dir.path().join("private/b.db");
+    let c = dir.path().join("private/c.db");
     let local = Replica::open(&a).await.unwrap();
     let peer_b = Replica::open(&b).await.unwrap();
     let peer_c = Replica::open(&c).await.unwrap();
@@ -143,8 +143,8 @@ async fn three_replica_item_merges_converge_and_retry_without_changes() {
 #[tokio::test]
 async fn scoped_selection_never_transfers_unselected_bodies() {
     let dir = tempfile::tempdir().unwrap();
-    let a = dir.path().join("a.db");
-    let b = dir.path().join("b.db");
+    let a = dir.path().join("private/a.db");
+    let b = dir.path().join("private/b.db");
     let local = Replica::open(&a).await.unwrap();
     let peer = Replica::open(&b).await.unwrap();
     peer.apply(&item("shared", "Shared project bytes", "Org/Repo"), None)
@@ -169,7 +169,7 @@ async fn scoped_selection_never_transfers_unselected_bodies() {
 #[tokio::test]
 async fn inventories_are_keyset_paged_and_references_survive_sync() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("paged.db");
+    let path = dir.path().join("private/paged.db");
     let replica = Replica::open(&path).await.unwrap();
     for i in 0..260 {
         replica
@@ -225,7 +225,7 @@ async fn inventories_are_keyset_paged_and_references_survive_sync() {
 async fn rebuild_rejects_conflicting_originals_before_changing_indexes() {
     use linn::storage::record::Record;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("conflict.db");
+    let path = dir.path().join("private/conflict.db");
     let original: Record = serde_json::from_value(serde_json::json!({
         "id":"same", "body":"Original alpha bytes", "label":"original", "state":"accepted"
     }))
@@ -274,7 +274,7 @@ async fn rebuild_rejects_conflicting_originals_before_changing_indexes() {
 async fn failed_writes_require_reopen_and_preserve_the_complete_publication() {
     use linn::storage::record::Record;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("failed.db");
+    let path = dir.path().join("private/failed.db");
     let make = |id: &str| -> Record {
         serde_json::from_value(serde_json::json!({"id":id,"body":"Original resolver evidence."}))
             .unwrap()
@@ -339,7 +339,7 @@ async fn failed_writes_require_reopen_and_preserve_the_complete_publication() {
 #[tokio::test]
 async fn integrity_detects_original_hash_and_vector_damage() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("integrity.db");
+    let path = dir.path().join("private/integrity.db");
     let replica = Replica::open(&path).await.unwrap();
     replica
         .apply(&item("one", "Resolver bytes.", "repo"), None)

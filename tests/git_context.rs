@@ -75,7 +75,7 @@ async fn check(cwd: &Path, db: &Path, env: &[(&str, &str)], expected: Option<&st
 async fn local_scope_is_shared_across_worktrees_and_preserves_source_paths() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let db = root.join("context.db");
+    let db = root.join("private/context.db");
     let repo = root.join("repo");
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
@@ -103,7 +103,7 @@ async fn local_scope_is_shared_across_worktrees_and_preserves_source_paths() {
             worktree.to_str().unwrap(),
         ],
     );
-    let local = format!("local:{}", repo.canonicalize().unwrap().display());
+    let local = format!("local:{}", git(&repo, &["rev-parse", "--show-toplevel"]));
     for checkout in [&repo, &worktree] {
         let subdir = checkout.join("nested");
         std::fs::create_dir(&subdir).unwrap();
@@ -151,7 +151,7 @@ async fn local_scope_is_shared_across_worktrees_and_preserves_source_paths() {
         ],
     );
     git(&bare, &["remote", "remove", "origin"]);
-    let local = format!("local:{}", bare.canonicalize().unwrap().display());
+    let local = format!("local:{}", git(&bare, &["rev-parse", "--absolute-git-dir"]));
     for branch in ["bare-one", "bare-two"] {
         let checkout = root.join(branch);
         git(
@@ -175,7 +175,7 @@ async fn local_scope_is_shared_across_worktrees_and_preserves_source_paths() {
     );
     let module = repo.join("module");
     git(&module, &["remote", "remove", "origin"]);
-    let local = format!("local:{}", module.canonicalize().unwrap().display());
+    let local = format!("local:{}", git(&module, &["rev-parse", "--show-toplevel"]));
     check(&module, &db, &[], Some(&local)).await;
 
     let gitdirs = root.join("gitdirs");
@@ -200,7 +200,10 @@ async fn local_scope_is_shared_across_worktrees_and_preserves_source_paths() {
             &checkout,
             &["worktree", "add", "-qb", "linked", linked.to_str().unwrap()],
         );
-        let local = format!("local:{}", common.canonicalize().unwrap().display());
+        let local = format!(
+            "local:{}",
+            git(&checkout, &["rev-parse", "--absolute-git-dir"])
+        );
         for cwd in [&checkout, &linked] {
             check(cwd, &db, &[], Some(&local)).await;
         }
@@ -211,6 +214,7 @@ async fn local_scope_is_shared_across_worktrees_and_preserves_source_paths() {
 async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
+    let db = root.join("private/context.db");
     let repo = root.join("repo");
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
@@ -218,7 +222,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
         &repo,
         &["config", "remote.origin.url", "ssh://host/group/origin.git"],
     );
-    check(&repo, &root.join("context.db"), &[], Some("group/origin")).await;
+    check(&repo, &db, &[], Some("group/origin")).await;
     // Search must resolve file-based scope even when invoking Git is unavailable.
     let fake = root.join("no-git");
     std::fs::create_dir(&fake).unwrap();
@@ -228,11 +232,13 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
         "#!/bin/sh\n: > \"$GIT_CALL_LOG\"\nexit 42\n",
     )
     .unwrap();
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     std::fs::set_permissions(fake.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
     let output = command(env!("CARGO_BIN_EXE_linn"), &repo, &[])
         .arg("--store")
-        .arg(root.join("context.db"))
+        .arg(&db)
         .args(["search", "verification", "--json"])
         .env("PATH", &fake)
         .env("GIT_CALL_LOG", &git_log)
@@ -249,7 +255,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
     std::fs::write(&legacy,"[remote.UpStream]\nurl = short:group/legacy.git\n[url \"ssh://host/\"]\ninsteadOf = short:\n").unwrap();
     git(&repo, &["config", "include.path", legacy.to_str().unwrap()]);
     assert!(git(&repo, &["remote", "-v"]).contains("ssh://host/group/legacy.git (fetch)"));
-    check(&repo, &root.join("context.db"), &[], Some("group/legacy")).await;
+    check(&repo, &db, &[], Some("group/legacy")).await;
     git(&repo, &["config", "--unset", "include.path"]);
     // Longest prefix wins; a push-only rewrite must not alter fetch scope.
     git(
@@ -281,13 +287,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
         ],
     );
     assert!(git(&repo, &["remote", "-v"]).contains("ssh://host/narrow/repository.git (fetch)"));
-    check(
-        &repo,
-        &root.join("context.db"),
-        &[],
-        Some("narrow/repository"),
-    )
-    .await;
+    check(&repo, &db, &[], Some("narrow/repository")).await;
     git(
         &repo,
         &[
@@ -297,13 +297,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
             "ssh://host/ignored/second.git",
         ],
     );
-    check(
-        &repo,
-        &root.join("context.db"),
-        &[],
-        Some("narrow/repository"),
-    )
-    .await;
+    check(&repo, &db, &[], Some("narrow/repository")).await;
     // URL strings are original metadata, including valid quoted escapes.
     git(&repo, &["config", "--unset-all", "remote.origin.url"]);
     git(
@@ -314,13 +308,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
             "ssh://host/group/line\nbreak.git",
         ],
     );
-    check(
-        &repo,
-        &root.join("context.db"),
-        &[],
-        Some("group/line\nbreak"),
-    )
-    .await;
+    check(&repo, &db, &[], Some("group/line\nbreak")).await;
     // Command-scoped injected remote config is intentionally outside this file-based resolver.
     let env = [
         ("GIT_CONFIG_COUNT", "1"),
@@ -335,13 +323,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
         String::from_utf8_lossy(&native.stdout)
             .contains("ssh://host/group/environment.git (fetch)")
     );
-    check(
-        &repo,
-        &root.join("context.db"),
-        &env,
-        Some("group/line\nbreak"),
-    )
-    .await;
+    check(&repo, &db, &env, Some("group/line\nbreak")).await;
     // Conditional includes are resolved relative to the real Git directory.
     let included = root.join("conditional.inc");
     std::fs::write(
@@ -350,18 +332,12 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
     )
     .unwrap();
     let key = format!(
-        "includeIf.gitdir:{}/.git.path",
-        std::fs::canonicalize(&repo).unwrap().display()
+        "includeIf.gitdir:{}.path",
+        git(&repo, &["rev-parse", "--absolute-git-dir"])
     );
     git(&repo, &["config", &key, included.to_str().unwrap()]);
     assert!(git(&repo, &["remote", "-v"]).contains("ssh://host/group/conditional.git (fetch)"));
-    check(
-        &repo,
-        &root.join("context.db"),
-        &[],
-        Some("group/conditional"),
-    )
-    .await;
+    check(&repo, &db, &[], Some("group/conditional")).await;
     git(&repo, &["config", "--unset", &key]);
     // Global configuration contributes before the repository's additional URLs.
     let global = root.join("global.config");
@@ -387,13 +363,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
         String::from_utf8(native.stdout).unwrap().trim(),
         "ssh://host/group/global-first.git"
     );
-    check(
-        &repo,
-        &root.join("context.db"),
-        &global_env,
-        Some("group/global-first"),
-    )
-    .await;
+    check(&repo, &db, &global_env, Some("group/global-first")).await;
     git(&repo, &["config", "--unset", "remote.upstream.url"]);
 
     git(
@@ -424,13 +394,7 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
             worktree.to_str().unwrap(),
         ],
     );
-    check(
-        &worktree,
-        &root.join("context.db"),
-        &[],
-        Some("group/origin"),
-    )
-    .await;
+    check(&worktree, &db, &[], Some("group/origin")).await;
     git(&repo, &["config", "extensions.worktreeConfig", "true"]);
     git(
         &worktree,
@@ -441,18 +405,18 @@ async fn file_configuration_scope_covers_legacy_includes_and_worktrees() {
             "ssh://host/group/worktree.git",
         ],
     );
-    check(
-        &worktree,
-        &root.join("context.db"),
-        &[],
-        Some("group/worktree"),
-    )
-    .await;
+    check(&worktree, &db, &[], Some("group/worktree")).await;
     let bare = root.join("bare");
     std::fs::create_dir(&bare).unwrap();
     git(&bare, &["init", "--bare", "-q"]);
-    check(&bare, &root.join("context.db"), &[], None).await;
-    check(root, &root.join("context.db"), &[], None).await;
+    check(&bare, &db, &[], None).await;
+    // Exercise discovery boundaries even when the system temp directory is outside Git.
+    let ceiling = repo.join("scratch");
+    let nested = ceiling.join("child");
+    std::fs::create_dir_all(&nested).unwrap();
+    check(&nested, &db, &[], Some("group/origin")).await;
+    let env = [("GIT_CEILING_DIRECTORIES", ceiling.to_str().unwrap())];
+    check(&nested, &db, &env, None).await;
 }
 
 #[tokio::test]
@@ -462,11 +426,16 @@ async fn file_source_ref_reuses_body_hash_without_git_commands() {
     }
 }
 async fn file_input_case(format: &str) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::Builder::new()
-        .prefix("lgi-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("lgi-");
+    // Keep the Unix socket pathname short on macOS.
+    #[cfg(unix)]
+    let dir = builder.tempdir_in("/tmp").unwrap();
+    #[cfg(windows)]
+    let dir = builder.tempdir().unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -483,7 +452,7 @@ async fn file_input_case(format: &str) {
     std::fs::write(repo.join(".gitattributes"), "*.md filter=marker\n").unwrap();
     let body = "Original snapshot.\r\n";
     std::fs::write(repo.join("document.md"), body).unwrap();
-    let db = dir.path().join("store.db");
+    let db = dir.path().join("private/store.db");
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let log = dir.path().join("git-calls");
@@ -496,8 +465,11 @@ async fn file_input_case(format: &str) {
         ),
     )
     .unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&search))).unwrap();
     let cli = |cwd: &Path| {
         let mut command = command(env!("CARGO_BIN_EXE_linn"), cwd, &[]);
         command
@@ -571,7 +543,7 @@ async fn source_hash_uses_snapshot_and_keeps_legacy_envelopes_on_rebuild() {
     use std::io::Seek;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let path = root.join("store.db");
+    let path = root.join("private/store.db");
     let legacy = r#"{ "id":"legacy", "body":"Historical original.", "kind":"doc", "source":{"type":"repo-file","ref":"0123456789012345678901234567890123456789"}, "created":"2026-11-13T00:00:00Z" }"#;
     let replica = linn::storage::sync::Replica::open(&path).await.unwrap();
     replica

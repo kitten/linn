@@ -132,6 +132,8 @@ pub(crate) struct Peer {
     connection_idle: tokio::sync::Notify,
     readers: tokio::sync::Mutex<JoinSet<()>>,
     #[cfg(test)]
+    initial_direct_peers: AtomicUsize,
+    #[cfg(test)]
     replica_rounds: [AtomicUsize; 2],
     #[cfg(test)]
     delta_transfers: [AtomicUsize; 2],
@@ -267,6 +269,8 @@ impl Peer {
             roots_changed: tokio::sync::Notify::new(),
             connection_idle: tokio::sync::Notify::new(),
             readers: tokio::sync::Mutex::new(JoinSet::new()),
+            #[cfg(test)]
+            initial_direct_peers: AtomicUsize::new(0),
             #[cfg(test)]
             replica_rounds: std::array::from_fn(|_| AtomicUsize::new(0)),
             #[cfg(test)]
@@ -1128,6 +1132,7 @@ mod tests {
     #[ignore = "requires native loopback UDP"]
     async fn authenticated_checks_exchange_names_without_waiting_for_cache_or_jobs() {
         use crate::storage::sync::Replica;
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let fixtures: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../tests/fixtures/mesh-membership-v1.json"))
@@ -1138,6 +1143,7 @@ mod tests {
             let mut directories = Vec::new();
             for seed in [1u8, 2] {
                 let dir = tempfile::tempdir().unwrap();
+                #[cfg(unix)]
                 std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
                     .unwrap();
                 let replica = Replica::open_private_mesh(&dir.path().join("store.db"))

@@ -7,9 +7,10 @@ use linn::{
     },
     storage::sync::Replica,
 };
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     error::Error,
-    os::unix::fs::PermissionsExt,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -44,6 +45,7 @@ async fn signed_membership_and_private_native_relay() -> TestResult {
     let client = ControlClient::new(&service)?;
     let info = client.service().await?;
     let root = tempfile::tempdir()?;
+    #[cfg(unix)]
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let a = Replica::open_private_mesh(&root.path().join("a.db")).await?;
     let b = Replica::open_private_mesh(&root.path().join("b.db")).await?;

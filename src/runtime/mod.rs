@@ -1002,16 +1002,41 @@ mod tests {
         drop(tx);
         assert!(wire::receive::<Frame>(&mut rx).await.is_err());
     }
+    fn ipc_fixture() -> tempfile::TempDir {
+        #[cfg(windows)]
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let dir = {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::Builder::new()
+                .prefix("li-")
+                .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
+                .unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            dir
+        };
+        dir
+    }
+
+    fn ipc_name(dir: &Path, name: &str) -> PathBuf {
+        #[cfg(unix)]
+        {
+            dir.join(name)
+        }
+        #[cfg(windows)]
+        {
+            platform::pipe(&format!(
+                "test-{}-{name}",
+                dir.file_name().unwrap().to_string_lossy()
+            ))
+            .unwrap()
+        }
+    }
+
     #[tokio::test]
-    #[cfg(unix)]
     async fn streamed_values_have_no_single_frame_record_limit() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::Builder::new()
-            .prefix("lw-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
-            .unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("s");
+        let dir = ipc_fixture();
+        let path = ipc_name(dir.path(), "s");
         let accept = listener(&path).unwrap();
         let target = path.clone();
         let client = async move {
@@ -1041,6 +1066,7 @@ mod tests {
             }
         };
         tokio::join!(client, server);
+        #[cfg(unix)]
         std::fs::remove_file(path).unwrap();
     }
     #[test]
@@ -1074,27 +1100,21 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[cfg(unix)]
     async fn published_owner_survives_missing_initiating_client() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::Builder::new()
-            .prefix("la-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
-            .unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let store = dir.path().join("store.db");
+        let dir = ipc_fixture();
+        let store = dir.path().join("private/store.db");
         let location = Location::new(&store).unwrap();
         let config = Bootstrap {
             mesh_startup: true,
             endpoint: Endpoint {
                 identity: location.id.clone(),
-                path: dir.path().join("s"),
+                path: ipc_name(dir.path(), "s"),
                 build: String::new(),
                 runtime: Some(DaemonVersion::current()),
             },
             root: location.root,
             store: location.path,
-            ready: dir.path().join("initiator-already-gone"),
+            ready: ipc_name(dir.path(), "gone"),
             token: "test".into(),
         };
         tokio::task::LocalSet::new()
@@ -1134,15 +1154,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[cfg(unix)]
     async fn admission_is_bounded_before_upload_and_control_bypasses_request_slots() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::Builder::new()
-            .prefix("lc-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
-            .unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let socket = dir.path().join("s");
+        let dir = ipc_fixture();
+        let socket = ipc_name(dir.path(), "s");
         let accept = listener(&socket).unwrap();
         let identity = platform::identity(&dir.path().join("store.db")).unwrap();
         let requests = std::sync::Arc::new(Semaphore::new(1));
@@ -1183,15 +1197,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[cfg(unix)]
     async fn response_delivery_barrier_remains_held_until_a_stalled_stream_is_closed() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::Builder::new()
-            .prefix("ld-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
-            .unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let socket = dir.path().join("s");
+        let dir = ipc_fixture();
+        let socket = ipc_name(dir.path(), "s");
         let accept = listener(&socket).unwrap();
         let identity = platform::identity(&dir.path().join("store.db")).unwrap();
         let (queue, mut jobs) = mpsc::channel(1);
@@ -1437,15 +1445,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(unix)]
     async fn handshake_checks_compatibility_and_schema_but_keeps_legacy_control() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::Builder::new()
-            .prefix("lv-")
-            .tempdir_in(std::env::var_os("LINN_TEST_TMPDIR").unwrap_or_else(|| "/tmp".into()))
-            .unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let socket = dir.path().join("s");
+        let dir = ipc_fixture();
+        let socket = ipc_name(dir.path(), "s");
         let accept = listener(&socket).unwrap();
         let identity = platform::identity(&dir.path().join("store.db")).unwrap();
         let (queue, _jobs) = mpsc::channel(1);
@@ -1549,6 +1551,7 @@ mod tests {
             };
             tokio::join!(server, caller);
         }
+        #[cfg(unix)]
         std::fs::remove_file(socket).unwrap();
     }
 
@@ -1608,12 +1611,21 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn native_paths_round_trip_across_startup_handshake_and_file_input() {
+        #[cfg(unix)]
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        #[cfg(windows)]
+        let path = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&[67, 58, 92, 0xd800]))
+        };
+        #[cfg(unix)]
         let path = PathBuf::from(OsStr::from_bytes(b"/native-\xff/path"));
         let identity = platform::Identity {
+            #[cfg(unix)]
             account: 42,
+            #[cfg(windows)]
+            account: "S-1-5-21-42".into(),
             path: path.clone(),
         };
         let config = Bootstrap {
@@ -1672,21 +1684,27 @@ mod tests {
         );
         // UTF-8 routing must keep the key used by older owners, to avoid split ownership.
         let ascii = platform::Identity {
+            #[cfg(unix)]
             account: 1,
+            #[cfg(windows)]
+            account: "S-1-5-21-1".into(),
             path: "/a/store.db".into(),
         };
         assert_eq!(
             serde_json::to_value(&ascii).unwrap(),
-            serde_json::json!({"account":1,"path":"/a/store.db"})
+            serde_json::json!({"account":ascii.account,"path":"/a/store.db"})
         );
     }
 
     #[test]
-    #[cfg(unix)]
     fn native_path_codec_rejects_foreign_encodings_and_retains_legacy_endpoint_shape() {
+        #[cfg(unix)]
+        let foreign = serde_json::json!({"Windows":[47,100]});
+        #[cfg(windows)]
+        let foreign = serde_json::json!({"Unix":[47,100]});
         assert!(
             serde_json::from_value::<crate::application::FileInput>(serde_json::json!({
-                "path":{"Windows":[47,100]}, "repository":null
+                "path":foreign, "repository":null
             }))
             .is_err()
         );
@@ -1698,7 +1716,10 @@ mod tests {
         }
         let endpoint = Endpoint {
             identity: platform::Identity {
+                #[cfg(unix)]
                 account: 1,
+                #[cfg(windows)]
+                account: "S-1-5-21-1".into(),
                 path: "/store.db".into(),
             },
             path: "/runtime/s".into(),
